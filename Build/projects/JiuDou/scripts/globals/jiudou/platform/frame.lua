@@ -119,6 +119,7 @@ end
 ---@param frame_id integer Frame 实例编号
 ---@return frame|nil found 找到的界面节点
 function module.find_by_name(name, frame_id)
+    refresh_japi()
     if type(japi) ~= "table" then
         return nil
     end
@@ -147,6 +148,7 @@ end
 ---@param slot integer 0 到 5 的物品栏槽位
 ---@return frame|nil button 原生物品栏按钮
 function module.get_item_bar_button(slot)
+    refresh_japi()
     if type(japi) ~= "table" then
         return nil
     end
@@ -175,6 +177,7 @@ end
 --- 获取 Warcraft 原生物品 Tooltip 根节点。
 ---@return frame|nil tooltip 原生 Tooltip；接口缺失时为空
 function module.get_tooltip()
+    refresh_japi()
     if type(japi) ~= "table" or type(japi.DzFrameGetTooltip) ~= "function" then
         return nil
     end
@@ -183,6 +186,150 @@ function module.get_tooltip()
         return nil
     end
     return tooltip
+end
+
+--- 获取 Frame 指定锚点的绝对坐标。
+--- 这是可选 JAPI；缺失时返回 nil，不影响其他 Frame 功能。
+---@param target frame 目标 Frame
+---@param anchor integer 锚点枚举
+---@return number|nil x X 坐标
+---@return number|nil y Y 坐标
+function module.get_point(target, anchor)
+    refresh_japi()
+    if target == nil or type(japi) ~= "table"
+        or type(japi.DzFrameGetPointX) ~= "function"
+        or type(japi.DzFrameGetPointY) ~= "function" then
+        return nil, nil
+    end
+    if type(japi.DzFrameGetPointValid) == "function" then
+        local valid_ok, valid = pcall(japi.DzFrameGetPointValid, target, anchor)
+        if not valid_ok or valid == false then
+            return nil, nil
+        end
+    end
+    local x_ok, x = pcall(japi.DzFrameGetPointX, target, anchor)
+    local y_ok, y = pcall(japi.DzFrameGetPointY, target, anchor)
+    if not x_ok or not y_ok or type(x) ~= "number" or type(y) ~= "number" then
+        return nil, nil
+    end
+    return x, y
+end
+
+--- 获取 Frame 的实际尺寸。
+--- 这是可选 JAPI；缺失时返回 nil。
+---@param target frame 目标 Frame
+---@return number|nil width 宽度
+---@return number|nil height 高度
+function module.get_size(target)
+    refresh_japi()
+    if target == nil or type(japi) ~= "table"
+        or type(japi.DzFrameGetWidth) ~= "function"
+        or type(japi.DzFrameGetHeight) ~= "function" then
+        return nil, nil
+    end
+    local width_ok, width = pcall(japi.DzFrameGetWidth, target)
+    local height_ok, height = pcall(japi.DzFrameGetHeight, target)
+    if not width_ok or not height_ok or type(width) ~= "number" or type(height) ~= "number" then
+        return nil, nil
+    end
+    return width, height
+end
+
+local function get_client_width()
+    if type(japi.GetClientWidth) == "function" then
+        local ok, width = pcall(japi.GetClientWidth)
+        if ok and type(width) == "number" and width > 0 then
+            return width
+        end
+    end
+    if type(japi.DzGetClientWidth) == "function" then
+        local ok, width = pcall(japi.DzGetClientWidth)
+        if ok and type(width) == "number" and width > 0 then
+            return width
+        end
+    end
+    return nil
+end
+
+local function get_client_height()
+    if type(japi.GetClientHeight) == "function" then
+        local ok, height = pcall(japi.GetClientHeight)
+        if ok and type(height) == "number" and height > 0 then
+            return height
+        end
+    end
+    if type(japi.DzGetClientHeight) == "function" then
+        local ok, height = pcall(japi.DzGetClientHeight)
+        if ok and type(height) == "number" and height > 0 then
+            return height
+        end
+    end
+    return nil
+end
+
+local function normalize_x(value)
+    if type(value) ~= "number" then
+        return nil
+    end
+    if math.abs(value) <= 1.0 then
+        return value
+    end
+    if type(japi.RX) == "function" then
+        local ok, result = pcall(japi.RX, value)
+        if ok and type(result) == "number" then
+            return result
+        end
+    end
+    local client_width = get_client_width()
+    return client_width and value / client_width * 0.8 or nil
+end
+
+local function normalize_y(value)
+    if type(value) ~= "number" then
+        return nil
+    end
+    if math.abs(value) <= 1.0 then
+        return value
+    end
+    if type(japi.RY) == "function" then
+        local ok, result = pcall(japi.RY, value)
+        if ok and type(result) == "number" then
+            return result
+        end
+    end
+    local client_height = get_client_height()
+    return client_height and value / client_height * 0.6 or nil
+end
+
+--- 获取原生 Tooltip 的归一化几何信息。
+--- 坐标和尺寸兼容像素单位与 UIKit 归一化单位，统一返回 0.8×0.6 坐标。
+---@return table|nil geometry {x:number,y:number,width:number,height:number}
+function module.get_tooltip_geometry()
+    refresh_japi()
+    local tooltip = module.get_tooltip()
+    if tooltip == nil then
+        return nil
+    end
+    local x, y = module.get_point(tooltip, module.POINT_TOPLEFT)
+    local width, height = module.get_size(tooltip)
+    if x == nil or y == nil or width == nil or height == nil
+        or width <= 0 or height <= 0 then
+        return nil
+    end
+    local normalized_x = normalize_x(x)
+    local normalized_y = normalize_y(y)
+    local normalized_width = normalize_x(width)
+    local normalized_height = normalize_y(height)
+    if normalized_x == nil or normalized_y == nil
+        or normalized_width == nil or normalized_height == nil then
+        return nil
+    end
+    return {
+        x = normalized_x,
+        y = normalized_y,
+        width = normalized_width,
+        height = normalized_height,
+    }
 end
 
 --- 设置节点的 Tooltip。
@@ -271,11 +418,24 @@ end
 ---@param visible boolean 是否显示
 ---@return nil
 function module.set_visible(target, visible)
-    if target == nil or type(japi.DzFrameShow) ~= "function" then
-        return
+    refresh_japi()
+    if target == nil or type(japi) ~= "table" then
+        return false
     end
 
-    japi.DzFrameShow(target, visible)
+    -- DzFrameGetTooltip 在不同客户端可能返回普通 Frame 或 SimpleFrame。
+    -- 两类句柄必须分别尝试对应的显示接口，否则 SimpleFrame 类型的
+    -- 原生物品 Tooltip 会继续留在自定义装备 Tooltip 后面。
+    local applied = false
+    if type(japi.DzSimpleFrameShow) == "function" then
+        local ok = pcall(japi.DzSimpleFrameShow, target, visible)
+        applied = applied or ok
+    end
+    if type(japi.DzFrameShow) == "function" then
+        local ok = pcall(japi.DzFrameShow, target, visible)
+        applied = applied or ok
+    end
+    return applied
 end
 
 --- 设置节点透明度。

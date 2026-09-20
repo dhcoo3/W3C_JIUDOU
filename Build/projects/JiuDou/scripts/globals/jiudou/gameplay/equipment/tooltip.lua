@@ -13,8 +13,7 @@ local ui = UIKit("jiudou_equipment_tooltip")
 
 local module = {}
 
-local BACKDROP_TEMPLATE = "EscMenuControlBackdropTemplate"
-local TEXT_TEMPLATE = "EscMenuLabelTextTemplate"
+
 local NATIVE_TOOLTIP_NAMES = {
     "ItemTip",
     "SimpleItemTip",
@@ -22,6 +21,7 @@ local NATIVE_TOOLTIP_NAMES = {
 }
 
 local hide_timer = nil
+local native_hide_timer = nil
 local install_timer = nil
 local install_attempts = 0
 local installed = false
@@ -29,6 +29,25 @@ local warned = false
 local native_tooltip_hidden = false
 local hover_callbacks = {}
 local runtime_scope = nil
+local hover_token = 0
+local native_position_warned = false
+
+local COLOR = {
+    random_stat = "|cFFFFFFFF",
+    auto_skill = "|cFFFFFF00",
+    passive = "|cFFFFA500",
+    combo = "|cFF00FF00",
+    reset = "|r",
+}
+
+-- 原生 Tooltip 在鼠标移入后需要一帧完成定位。
+local NATIVE_POSITION_DELAY = 0.03
+local DEFAULT_TOOLTIP_GEOMETRY = {
+    x = 0.570,
+    y = 0.190,
+    width = 0.220,
+    height = 0.055,
+}
 
 local function get_local_player_id()
     if type(jass.GetLocalPlayer) ~= "function" then
@@ -45,27 +64,33 @@ local function get_local_inventory_carrier()
     return instance.get_active_inventory_carrier(get_local_player_id())
 end
 
-local function find_native_tooltip()
+local function get_native_tooltip_targets()
+    local targets = {}
     local direct = frame.get_tooltip()
     if direct ~= nil then
-        return direct
+        table.insert(targets, direct)
     end
     for _, name in ipairs(NATIVE_TOOLTIP_NAMES) do
         local found = frame.find_by_name(name, 0)
         if found ~= nil then
-            return found
+            table.insert(targets, found)
         end
     end
-    return nil
+    return targets
+end
+
+local function find_native_tooltip()
+    local targets = get_native_tooltip_targets()
+    return targets[1]
 end
 
 local function set_native_tooltip_hidden(hidden)
-    if native_tooltip_hidden == hidden then
+    -- 隐藏状态下每次都重新设置，防止 Warcraft 原生 Tooltip 被悬停逻辑重新显示。
+    if not hidden and native_tooltip_hidden == false then
         return
     end
-    local native_tooltip = find_native_tooltip()
-    if native_tooltip ~= nil then
-        frame.set_visible(native_tooltip, not hidden)
+    for _, target in ipairs(get_native_tooltip_targets()) do
+        frame.set_visible(target, not hidden)
     end
     native_tooltip_hidden = hidden
 end
@@ -82,18 +107,59 @@ local function stop_hide_timer()
     hide_timer = nil
 end
 
-local function count_lines(text)
-    local count = 1
-    for _ in string.gmatch(text, "\n") do
-        count = count + 1
+local function stop_native_hide_timer()
+    if native_hide_timer == nil then
+        return
     end
-    return count
+    if timer_service ~= nil then timer_service.cancel(native_hide_timer, runtime_scope) end
+    native_hide_timer = nil
+end
+
+
+local function start_native_hide_timer()
+    stop_native_hide_timer()
+    if timer_service == nil then
+        return
+    end
+    native_hide_timer = timer_service.every(0.05, function()
+        if native_tooltip_hidden then
+            set_native_tooltip_hidden(true)
+        end
+    end, runtime_scope)
 end
 
 local function hide_current()
+    hover_token = hover_token + 1
     stop_hide_timer()
+    stop_native_hide_timer()
     ui:hide()
     set_native_tooltip_hidden(false)
+end
+
+local function warn_native_position(message)
+    if native_position_warned then
+        return
+    end
+    native_position_warned = true
+    print("装备 Tooltip 原生位置读取失败：" .. tostring(message) .. "，回退到固定位置")
+end
+
+local function sync_native_position()
+    local geometry = type(frame.get_tooltip_geometry) == "function"
+        and frame.get_tooltip_geometry()
+        or nil
+    if geometry == nil then
+        warn_native_position("原生 Tooltip 几何信息不可用")
+        ui:set_native_geometry(
+            DEFAULT_TOOLTIP_GEOMETRY.x,
+            DEFAULT_TOOLTIP_GEOMETRY.y,
+            DEFAULT_TOOLTIP_GEOMETRY.width,
+            DEFAULT_TOOLTIP_GEOMETRY.height
+        )
+        return false
+    end
+    ui:set_native_geometry(geometry.x, geometry.y, geometry.width, geometry.height)
+    return true
 end
 
 local function show_text(text, duration)
@@ -101,11 +167,12 @@ local function show_text(text, duration)
         return false
     end
     stop_hide_timer()
-    local line_count = count_lines(text)
-    local height = math.min(0.34, 0.055 + line_count * 0.023)
-    ui:set_text(text, height)
+    sync_native_position()
+    ui:set_text(text)
     set_native_tooltip_hidden(true)
+    start_native_hide_timer()
     if not ui:show() then
+        stop_native_hide_timer()
         set_native_tooltip_hidden(false)
         return false
     end
@@ -119,49 +186,72 @@ end
 ---@param equipment EquipmentInstance 装备实例
 ---@param hero unit|nil 当前英雄，用于计算套装件数
 ---@return string description 详情文本
+local function get_config_row(catalog, value)
+    if catalog == nil or value == nil then
+        return nil
+    end
+    local id = tostring(value)
+    if id == "" or id == "-" then
+        return nil
+    end
+    return catalog[id]
+end
+
 function module.build_description(equipment, hero)
     local lines = {}
     local template = config.templates[equipment.templateId]
+    local stats = equipment.stats or {}
     table.insert(lines, "【" .. tostring(template and template.name or equipment.rawcode) .. "】")
     table.insert(lines, string.format("%d级装备", equipment.level))
-    table.insert(lines, string.format("攻击力 +%d", equipment.stats.attack))
-    table.insert(lines, string.format("最大生命 +%d", equipment.stats.health))
-    table.insert(lines, string.format("护甲 +%d", equipment.stats.armor))
-    if (equipment.stats.basicAttackBonusPercent or 0) ~= 0 then
-        table.insert(lines, string.format("普攻加成 %+d%%", equipment.stats.basicAttackBonusPercent))
-    end
-    if (equipment.stats.healthAmplificationPercent or 0) ~= 0 then
-        table.insert(lines, string.format("生命增幅 %+d%%", equipment.stats.healthAmplificationPercent))
-    end
-
-    if equipment.autoSkillId ~= nil then
-        local auto = config.autoSkills[equipment.autoSkillId]
-        table.insert(lines, "自动·" .. tostring(auto and auto.name or equipment.autoSkillId))
-        table.insert(lines, auto and ("  " .. tostring(auto.description)) or "  自动触发")
-    end
-    for _, passive_id in ipairs(equipment.passiveSkillIds or {}) do
-        local passive = config.passives[passive_id]
-        table.insert(lines, "被动·" .. tostring(passive and passive.name or passive_id))
-        if passive ~= nil then
-            table.insert(lines, "  " .. tostring(passive.description))
+    local function add_flat_stat(label, value)
+        value = value or 0
+        if value ~= 0 then
+            table.insert(lines, COLOR.random_stat .. string.format("%s %+d", label, value) .. COLOR.reset)
         end
     end
-    if equipment.comboSetId ~= nil then
+    add_flat_stat("攻击力", stats.attack)
+    add_flat_stat("最大生命", stats.health)
+    add_flat_stat("护甲", stats.armor)
+    if (stats.basicAttackBonusPercent or 0) ~= 0 then
+        table.insert(lines, COLOR.random_stat .. string.format("普攻加成 %+d%%", stats.basicAttackBonusPercent) .. COLOR.reset)
+    end
+    if (stats.healthAmplificationPercent or 0) ~= 0 then
+        table.insert(lines, COLOR.random_stat .. string.format("生命增幅 %+d%%", stats.healthAmplificationPercent) .. COLOR.reset)
+    end
+
+    local auto = get_config_row(config.autoSkills, equipment.autoSkillId)
+    if auto ~= nil then
+        table.insert(lines, COLOR.auto_skill .. "自动·" .. tostring(auto.name) .. COLOR.reset)
+        table.insert(lines, COLOR.auto_skill .. "  " .. tostring(auto.description) .. COLOR.reset)
+    end
+    for _, passive_id in ipairs(equipment.passiveSkillIds or {}) do
+        local passive = get_config_row(config.passives, passive_id)
+        if passive ~= nil then
+            table.insert(lines, COLOR.passive .. "被动·" .. tostring(passive.name) .. COLOR.reset)
+            table.insert(lines, COLOR.passive .. "  " .. tostring(passive.description) .. COLOR.reset)
+        end
+    end
+    local combo_piece = get_config_row(config.combos, equipment.comboPieceId)
+    local combo_set_id = nil
+    if combo_piece ~= nil and equipment.comboSetId ~= nil then
+        local candidate = tostring(equipment.comboSetId)
+        if candidate ~= "" and candidate ~= "-" then
+            combo_set_id = candidate
+        end
+    end
+    if combo_set_id ~= nil then
         local active_count = 0
         if hero ~= nil then
             for _, active in ipairs(combo.get_active_sets(instance.get_equipment_instances(hero))) do
-                if active.setId == equipment.comboSetId then
+                if active.setId == combo_set_id then
                     active_count = active.count
                     break
                 end
             end
         end
-        table.insert(lines, string.format("组合·%s（当前：%d/3）", equipment.comboSetId, active_count))
-        local piece = config.combos[equipment.comboPieceId]
-        if piece ~= nil then
-            table.insert(lines, "  2件：" .. tostring(piece.need2Description))
-            table.insert(lines, "  3件：" .. tostring(piece.need3Description))
-        end
+        table.insert(lines, COLOR.combo .. string.format("组合·%s（当前：%d/3）", combo_set_id, active_count) .. COLOR.reset)
+        table.insert(lines, COLOR.combo .. "  2件：" .. tostring(combo_piece.need2Description) .. COLOR.reset)
+        table.insert(lines, COLOR.combo .. "  3件：" .. tostring(combo_piece.need3Description) .. COLOR.reset)
     end
     return table.concat(lines, "\n")
 end
@@ -179,7 +269,21 @@ local function show_slot(slot)
         hide_current()
         return
     end
-    show_text(module.build_description(equipment, hero), nil)
+    -- 先等待原生 Tooltip 完成定位；位置和宽度读取后，由 show_text 统一隐藏原生提示框。
+    hover_token = hover_token + 1
+    local token = hover_token
+    local description = module.build_description(equipment, hero)
+    local function render()
+        if token ~= hover_token then
+            return
+        end
+        show_text(description, nil)
+    end
+    if timer_service ~= nil then
+        timer_service.after(NATIVE_POSITION_DELAY, render, runtime_scope)
+    else
+        render()
+    end
 end
 
 local function install_inventory_hooks()
@@ -224,8 +328,10 @@ end
 ---@return boolean started 是否已成功接入
 function module.start()
     runtime_scope = lifecycle and lifecycle.acquire("equipment.tooltip", function()
-        hide_timer, install_timer, installed = nil, nil, false
+        stop_native_hide_timer()
+        hide_timer, native_hide_timer, install_timer, installed = nil, nil, nil, false
         hover_callbacks = {}
+        native_position_warned = false
         hide_current()
     end) or runtime_scope
     if installed then
