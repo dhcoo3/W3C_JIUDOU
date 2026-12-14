@@ -38,29 +38,29 @@ function module.start(on_submit)
     end
 
     panel = UIPlate("jiudou_training_gm:panel")
-    panel:size(0.46, 0.28):relation(UI_ALIGN_CENTER, UIGame, UI_ALIGN_CENTER, 0, 0):esc(true):closer(true, 0.018)
+    panel:texture("UI\\JiuDou\\body.blp"):size(0.480, 0.273):relation(UI_ALIGN_CENTER, UIGame, UI_ALIGN_CENTER, 0, 0):esc(true):closer(true, 0.018)
     panel:show(false)
 
     local title = UIText("jiudou_training_gm:title", panel)
-    title:size(0.40, 0.026):relation(UI_ALIGN_TOP, panel, UI_ALIGN_TOP, 0, -0.020):text("训练模式 GM 控制台"):fontSize(14)
+    title:size(0.40, 0.026):relation(UI_ALIGN_TOP, panel, UI_ALIGN_TOP, 0, -0.020):text("|cfff6d48b训练模式 GM 控制台|r"):fontSize(14)
 
     local hint = UIText("jiudou_training_gm:hint", panel)
-    hint:size(0.40, 0.020):relation(UI_ALIGN_TOP, panel, UI_ALIGN_TOP, 0, -0.052):text("输入整数；攻速按百分比增加"):fontSize(10)
+    hint:size(0.40, 0.020):relation(UI_ALIGN_TOP, panel, UI_ALIGN_TOP, 0, -0.052):text("|cffb3c8c1常规指令输入整数；设置属性示例：普攻暴击率 100|r"):fontSize(10)
 
     input_frame = japi.DZ_CreateFrameByTagName("EDITBOX", "JiuDouTrainingGMInput", panel:handle(), "EscMenuEditBoxTemplate", 0)
     japi.DZ_FrameSetSize(input_frame, 0.38, 0.028)
     japi.DZ_FrameClearAllPoints(input_frame)
     japi.DZ_FrameSetPoint(input_frame, UI_ALIGN_TOP, panel:handle(), UI_ALIGN_TOP, 0, -0.078)
-    japi.DZ_FrameSetTextSizeLimit(input_frame, 7)
+    japi.DZ_FrameSetTextSizeLimit(input_frame, 64)
     japi.DZ_FrameSetText(input_frame, "1000")
     set_input_visible(false)
 
     status_text = UIText("jiudou_training_gm:status", panel)
     status_text:size(0.40, 0.020):relation(UI_ALIGN_TOP, panel, UI_ALIGN_TOP, 0, -0.118):text("准备完成"):fontSize(10)
 
-    local function command_button(key, text, x, action)
+    local function command_button(key, text, x, action, y)
         local button = UIButton("jiudou_training_gm:" .. key, panel)
-        button:size(0.085, 0.040):relation(UI_ALIGN_TOP, panel, UI_ALIGN_TOP, x, -0.155):text(text):fontSize(9)
+        button:texture("UI\\JiuDou\\chip.blp"):size(0.085, 0.037):relation(UI_ALIGN_TOP, panel, UI_ALIGN_TOP, x, y or -0.155):text(text):fontSize(9)
         button:onEvent(eventKind.uiLeftClick, function()
             if type(submit) == "function" then
                 submit(action, input_text())
@@ -75,6 +75,8 @@ function module.start(on_submit)
     command_button("rogue", "获得肉鸽", 0.09, "rogue")
     command_button("full_restore", "回满生命/MP", 0.18, "restore")
 
+    command_button("set_stat", "设置属性", 0, "set_stat", -0.201)
+
     panel:onEvent(eventKind.uiHide, "gm_input_hide", function()
         set_input_visible(false)
     end)
@@ -83,7 +85,7 @@ function module.start(on_submit)
     end)
 
     open_button = UIButton("jiudou_training_gm:open", UIGame)
-    open_button:size(0.050, 0.026):relation(UI_ALIGN_LEFT_BOTTOM, UIGame, UI_ALIGN_LEFT_BOTTOM, 0.112, 0.218):text("GM"):fontSize(12)
+    open_button:texture("UI\\JiuDou\\active.blp"):size(0.050, 0.025):relation(UI_ALIGN_LEFT_TOP, UIGame, UI_ALIGN_LEFT_TOP, 0.134, -0.039):text("GM"):fontSize(12)
     open_button:onEvent(eventKind.uiLeftClick, function()
         module.show(not panel:isShow())
     end)

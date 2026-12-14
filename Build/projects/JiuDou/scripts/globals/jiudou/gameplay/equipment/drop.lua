@@ -4,19 +4,49 @@ local jass = J.Common
 local units = JiuDou.config.units
 local generator = JiuDou.module("gameplay.equipment.generator")
 local instance = JiuDou.module("gameplay.equipment.instance")
+local field = JiuDou.module("gameplay.adventure.field")
 
 local module = {}
 local lifecycle = JiuDou.core and JiuDou.core.lifecycle
-local resource_api = JiuDou.core and JiuDou.core.resource
+local events = JiuDou.core.events
 local runtime_scope = nil
-local death_trigger = nil
+local late_comparison = false
 local sync_broadcast = nil
 local enabled = true
 local drop_sequence = 0
 local processed_uids = {}
-local rawcode_by_type_id = {}
+local marks = {}
+local MAX_MARKS = 8
 
-local NEUTRAL_HOSTILE_PLAYER_ID = 12
+-- 只标记已同步且实际落地的高阶装备。战场时钟负责到期，拾取或合成时提前回收。
+local function clear_marks(all)
+    for i = #marks, 1, -1 do
+        local mark = marks[i]
+        if all or not mark.fx.handle or not instance.get_by_item(mark.item)
+            or (jass.IsItemOwned and jass.IsItemOwned(mark.item)) then
+            field.release(mark.fx)
+            table.remove(marks, i)
+        end
+    end
+end
+
+local function highlight(item, level)
+    if level < 4 or not runtime_scope or not JiuDou.core.events or not jass.GetItemX or not jass.GetItemY
+        or not jass.AddSpecialEffect or not jass.DestroyEffect then return end
+    local x, y = jass.GetItemX(item), jass.GetItemY(item)
+    if #marks >= MAX_MARKS then
+        -- 大量掉落时优先保留五阶光标。
+        local replace = 1
+        for i, old in ipairs(marks) do
+            if old.level == 4 then replace = i break end
+        end
+        if marks[replace].level > level then return end
+        field.release(table.remove(marks, replace).fx)
+    end
+    if level == 5 then field.effect(field.fx.reward, x, y) end
+    local fx = field.hold(level == 5 and field.fx.mark or field.fx.reward, x, y, level == 5 and 4 or 2)
+    if fx then marks[#marks + 1] = {item = item, fx = fx, level = level} end
+end
 
 local function rawcode_to_id(rawcode)
     local a, b, c, d = string.byte(rawcode or "", 1, 4)
@@ -33,22 +63,7 @@ local function integer(value, fallback)
     return math.floor(number)
 end
 
-for rawcode, unit in pairs(units) do
-    if type(unit) == "table" and unit.baseUnitId ~= nil then
-        local type_id = rawcode_to_id(rawcode)
-        if type_id ~= nil then rawcode_by_type_id[type_id] = rawcode end
-    end
-end
-
-local function get_unit_rawcode(unit_handle)
-    if unit_handle == nil or type(jass.GetUnitTypeId) ~= "function" then
-        return nil
-    end
-    local type_id = jass.GetUnitTypeId(unit_handle)
-    return rawcode_by_type_id[type_id]
-end
-
-local function find_rule(unit_rawcode)
+local function find_rule(unit_rawcode, kind)
     local unit = units[unit_rawcode]
     if type(unit) ~= "table" then return nil, nil end
     local chance = integer(unit.dropChancePercent, 0)
@@ -63,6 +78,11 @@ local function find_rule(unit_rawcode)
     if type(rule.poolId) ~= "string" or rule.poolId == ""
         or rule.levelMin < 1 or rule.levelMax < rule.levelMin or rule.maxDrops < 1 then
         return nil, nil
+    end
+    -- 独立 QA 对照只抬高后期普通、精英的保底阶数，不改概率、次数或首领。
+    if late_comparison and integer(unit.tier, 0) >= 7 then
+        if kind == "normal" then rule.levelMin, rule.levelMax = 2, 2 end
+        if kind == "elite" then rule.levelMin, rule.levelMax = 3, 4 end
     end
     return rule, "DROP_" .. unit_rawcode
 end
@@ -96,7 +116,7 @@ local function create_result(parts)
     if uid == nil or level == nil or processed_uids[uid] or instance.get_by_uid(uid) ~= nil then
         return
     end
-    if level < 1 or level > 5 then
+    if level < 1 or level > 5 or not instance.matches_template(parts[5], parts[6], level) then
         return
     end
     local item_id = rawcode_to_id(parts[5])
@@ -135,15 +155,16 @@ local function create_result(parts)
     })
     processed_uids[uid] = true
     instance.bind_item(item_handle, equipment)
+    highlight(item_handle, level)
 end
 
-local function on_death()
+-- 只接收怪物槽位确认的死亡。临时封印、援军即使复用怪物物编也不会进入掉落池。
+local function on_death(info)
     if not enabled or not module.is_host() then
         return
     end
-    local dying_unit = type(jass.GetDyingUnit) == "function" and jass.GetDyingUnit() or nil
-    local rawcode = get_unit_rawcode(dying_unit)
-    local rule, drop_id = find_rule(rawcode)
+    if info.kind ~= "normal" and info.kind ~= "elite" and info.kind ~= "boss" then return end
+    local rule, drop_id = find_rule(info.rawcode, info.kind)
     if rule == nil then
         return
     end
@@ -155,12 +176,8 @@ local function on_death()
     for _ = 1, drop_count do
         local uid = drop_sequence * 10 + _
         local equipment = generator.create_drop(rule, uid, drop_sequence * 100 + _)
-        if equipment ~= nil then
-            local x = jass.GetUnitX(dying_unit)
-            local y = jass.GetUnitY(dying_unit)
-            if sync_broadcast ~= nil then
-                sync_broadcast(encode_result(drop_id, equipment, x, y))
-            end
+        if equipment ~= nil and sync_broadcast then
+            sync_broadcast(encode_result(drop_id, equipment, info.x, info.y))
         end
     end
 end
@@ -168,19 +185,26 @@ end
 --- 启动怪物死亡掉落监听。
 ---@param broadcast fun(message:string) 同步广播函数
 ---@param allow boolean 是否启用装备掉落
-function module.start(broadcast, allow)
+---@param compare_late boolean|nil 仅 QA 显式传 true，默认使用配置表
+function module.start(broadcast, allow, compare_late)
+    if runtime_scope then return enabled end
     runtime_scope = lifecycle and lifecycle.acquire("equipment.drop", function()
-        death_trigger, sync_broadcast, enabled = nil, nil, false
+        clear_marks(true)
+        runtime_scope = nil
+        sync_broadcast, enabled, late_comparison = nil, false, false
+        drop_sequence, processed_uids = 0, {}
     end) or nil
+    if not runtime_scope then return false end
     sync_broadcast = broadcast
     enabled = allow ~= false
-    if death_trigger ~= nil or not enabled then
-        return enabled
-    end
-    death_trigger = jass.CreateTrigger()
-    if runtime_scope ~= nil then resource_api.trigger(runtime_scope, death_trigger) end
-    jass.TriggerRegisterPlayerUnitEvent(death_trigger, jass.Player(NEUTRAL_HOSTILE_PLAYER_ID), jass.EVENT_PLAYER_UNIT_DEATH, nil)
-    jass.TriggerAddAction(death_trigger, on_death)
+    late_comparison = compare_late == true
+    if not enabled then return false end
+    local death_token = events.on("pve.monster_death", on_death)
+    local tick_token = events.on("pve.tick", function() clear_marks(false) end)
+    runtime_scope:own(function()
+        events.off(death_token)
+        events.off(tick_token)
+    end)
     return true
 end
 

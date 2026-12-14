@@ -1,0 +1,150 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>九斗 · 战印整备推演</title>
+<style>
+:root{color-scheme:dark;--gold:#efcf91;--muted:#a6b6c4;--line:#334351;--glow:#7ddbc9;--ink:#e8e9e6}
+*{box-sizing:border-box}body{margin:0;background:radial-gradient(ellipse at 100% 0,#26394c,transparent 52%),#0b131b;color:var(--ink);font:14px/1.55 'Microsoft YaHei',sans-serif;font-variant-numeric:tabular-nums}main{max-width:1200px;margin:auto;padding:25px}
+header,.row,nav,.tool{display:flex;align-items:center;gap:9px;justify-content:space-between;flex-wrap:wrap}
+nav,.tool{justify-content:flex-start}h1,h2,h3,p{margin:0}h1{font:600 35px/1.5 KaiTi,serif;letter-spacing:3px}h2{font-size:18px}h3{font-size:15px}
+button,select{background:#1a2a3a;color:inherit;font:inherit;border:1px solid #4b6073;border-radius:5px;cursor:pointer;padding:7px 12px}button:not(:disabled):hover,button.sel{background:#423624;border-color:#edc78b;color:#ffdfaa}button:disabled,select:disabled{opacity:.48;cursor:default}
+.action{background:var(--gold);color:#1d2023;border-color:var(--gold);font-weight:bold}
+p,small{color:var(--muted);font-size:13px}b,.gold{color:var(--gold)}.green,.up{color:var(--glow)}.down{color:#ffa797}
+article,.banner{background:#121e2aeb;padding:18px;border:1px solid var(--line);border-radius:8px}
+.banner{margin:14px auto 10px;border-top:2px solid #c49a58}.cols{display:grid;grid-template-columns:1fr 1.14fr 1.08fr;gap:10px}article{min-width:0}.row+.row,.tool,.notice{margin-top:10px}
+.meta{letter-spacing:3px;font-size:12px;color:var(--gold)}.notice{padding:10px;background:#0c1721;border-left:3px solid #558b8b;color:#b9e1d5}
+hr{border:none;border-top:1px solid var(--line);margin:14px 0}
+.item{display:grid;grid-template-columns:48px minmax(0,1fr);gap:10px;align-items:center;text-align:left;width:100%;padding:10px;margin-top:8px;background:#0e1822;border-color:#354453}
+.item strong,.item small{display:block}.item small{font-size:12px}.item.chosen{border-color:var(--gold);background:#2c2b28}
+.sigil{width:42px;height:42px;display:grid;place-items:center;color:var(--t);font:24px KaiTi,serif;border:1px solid currentColor;border-radius:38% 8%;background:radial-gradient(circle,#344353,#111a25);box-shadow:inset 0 0 0 3px #101b25}
+.r0{--t:#8cd697}.r1{--t:#81c9ff}.r2{--t:#cca7ff}.r3{--t:#ffba6b}.r4{--t:#ff8588}.tone{color:var(--t)}
+#bag{max-height:405px;overflow:auto;padding-right:4px;min-height:112px}
+.pill{color:#b2d3e9;font-size:12px;background:#182c3e;padding:3px 6px;border-radius:4px}
+#detail{margin-top:12px}#detail h3{font-size:20px}table{width:100%;border-collapse:collapse;font-size:13px}td,th{padding:6px 1px;border-bottom:1px solid #2a3947;text-align:right}th{font-weight:400;color:var(--muted)}td:first-child,th:first-child{text-align:left}.lead{font-size:19px;font-weight:bold;color:var(--glow)}
+footer{margin:12px 0}summary{cursor:pointer;color:var(--gold)}.sm{font-size:12px}#confirm{border:1px solid #af7345;padding:10px;margin-top:10px;background:#332421}
+@media(max-width:970px){.cols{grid-template-columns:1fr 1fr}.cols article:last-child{grid-column:1/-1}}@media(max-width:650px){main{padding:12px}.cols{display:block}article{margin-bottom:10px}#bag{max-height:270px}article,.banner{padding:13px}select,button{padding:7px 9px}h1{font-size:29px}}
+</style>
+<main>
+<header><div><div class="meta">九斗　／　首版设计推演</div><h1>战印整备</h1></div>
+<nav><button id="demo">紫印与红印对比</button><button id="fresh">从新档开始</button><button id="later">满星后定向</button></nav></header>
+<p>独立设计样例 · 每次「击杀」都代表另一次主线 9/9 后的个人合格挑战。刷新页面重置，不会操作游戏或使用 KK 存档。</p>
+<div class="banner">
+<div class="row"><h2>铸印尊者　<span id="count" class="green"></span></h2><div class="tool" style="margin:0"><label>本局关卡　<select id="stage"></select></label><button id="miss">失败或提前退出</button><button class="action" id="reward">击杀并获得两枚</button></div></div>
+<div class="row"><div class="tool" style="margin:0"><label id="preferLabel">下一组优先　<select id="prefer"></select></label><label id="targetLabel" hidden>首件定向　<select id="target"></select></label><label id="contractLabel" hidden>战法　<select id="contract"></select></label></div><p id="floor"></p></div>
+<div id="msg" class="notice" role="status"></div>
+</div>
+<div class="cols">
+<article><div class="row"><h2>下局出战</h2><b id="sand"></b></div><div id="slots"></div>
+<div class="notice" id="set"></div><div class="tool"><button id="alt">切换三件变体</button></div>
+<hr><h3>槽位强化</h3><div id="levels"></div>
+<p style="margin-top:12px">每级主属性 +0.04%，换装保留。强化三槽至 +10 合计 600 印砂。</p></article>
+<article><div class="row"><h2>个人印库</h2><span class="pill" id="space"></span></div>
+<div class="tool"><select id="part" aria-label="部位筛选"></select><select id="family" aria-label="套系筛选"></select><select id="sort" aria-label="排列"><option>最新掉落</option><option>品质优先</option></select></div>
+<div id="bag"></div><p class="sm" style="margin-top:8px">点选单件查看替换收益。橙红自动锁定，锁定仍可穿戴。样例只演示一名英雄的预设。</p></article>
+<article><h2>换装对比</h2><div id="detail"></div>
+<div id="buttons" class="tool"><button id="wear" class="action">下局佩戴</button><button id="lock">锁定</button><button id="break">分解</button></div>
+<div hidden id="confirm"><span id="warn"></span><div class="tool"><button id="ok">确认分解</button><button id="cancel">保留</button></div></div>
+</article></div>
+<footer class="banner"><details open><summary>本档单件掉率与保底记录</summary><div id="rates"></div></details>
+<p style="margin-top:8px">此页只计算战印。修行、成就与图鉴仍按总案另计。固定种子用于复核，预设演示的两枚对比装备为手工构造样本。</p></footer>
+</main>
+<script src="rules.js"></script>
+<script>
+const S=Seals,$=id=>document.getElementById(id),pc=x=>(x/100).toFixed(2)+'%',signed=x=>(x>0?'+':'')+pc(x)
+const names=['破军·天枢','破军·地煞','破军·先锋','通玄·天书','通玄·地脉','通玄·灵引','镇岳·天门','镇岳·地垒','镇岳·守心']
+const opts=(id,list)=>$(id).innerHTML=list.map((v,i)=>'<option value="'+i+'">'+v+'</option>').join('')
+opts('stage',Array.from({length:20},(_,i)=>(i<10?'普通 ':'困难 ')+(i%10+1)))
+opts('prefer',S.sets);opts('target',names);opts('contract',['随机','普攻 · 40砂','技能 · 40砂','召唤与装备 · 40砂'])
+opts('part',['全部位',...S.parts.map(n=>n+'印')]);opts('family',['全套系',...S.sets])
+let a,bag,worn,levels,sel,alt,r,confirmUid
+const stage=()=>+$('stage').value+1,read=w=>S.stats(a,levels,w,alt),bonus=it=>S.primary(it,a.counts,levels)
+const inUse=it=>worn.includes(it)
+const caption=x=>x.pair<0?'暂无两件套':S.sets[x.pair]+(x.tr?' · '+['并肩','御器','反攻'][x.pair]:' · '+['普攻 +3%','技能 +3%','生命 +3%'][x.pair])
+const stars=it=>'★'.repeat(S.star(a.counts[it.id]))
+function reset(mode){
+ a=S.fresh();r=S.rng(901781);bag=[];levels=[0,0,0];worn=[null,null,null];alt=false;sel=null
+ for(const id of ['stage','prefer','target','contract','part','family','sort'])$(id).value='0'
+ if(mode==='demo'){
+  const item=(uid,id,q,sub)=>({uid,id,q,sub:sub.map(([kind,grade,v])=>({kind,grade,v})),lock:q>=3})
+  a.wins=5;a.sand=36;a.order=[0];a.counts=[2,1,1,1,1,1,1,1,1]
+  const old=item(1,0,2,[[0,4,30],[0,4,30]]),other=item(2,1,1,[[1,2,20]]),human=item(6,5,1,[[2,2,20]])
+  sel=item(10,0,4,[[1,4,30],[2,3,25],[1,2,150]])
+  bag=[sel,human,item(4,3,2,[[1,3,25],[1,3,25]]),other,old];worn=[old,other,human];$('stage').value='5'
+  render('试换红色天印。普攻打首领少 0.40 个百分点，技能打首领会怎样？再选通玄天印，看看拆套的影响。')
+ }else if(mode==='late'){
+  for(let i=1;i<=27;i++){
+   for(const it of S.paidDrop(a,Math.min(i,20),r)){
+    const last=bag.find(x=>x.id===it.id)
+    if(last&&last.q>=it.q){S.breakdown(a,it);continue}
+    if(last){S.breakdown(a,last);bag.splice(bag.indexOf(last),1)}
+    it.lock=it.q>=3;bag.push(it)
+   }
+  }
+  for(let j=0;j<3;j++)worn[j]=bag.find(it=>it.id===j)
+  for(let i=0;i<7;i++)for(let k=0;k<3;k++)S.strengthen(a,levels,k)
+  $('stage').value='19';sel=worn[0];render('满星预设已模拟 27 次顺推击杀，每模板留一件，三槽 +7。试指定下一枚的模板和战法。')
+ }else render('请选择首套偏好，模拟一次战印首领胜利。未击杀时所有进度保持不变。')
+}
+function drop(){
+ if(bag.length>36)return render('请先腾出两个空位。不会覆盖旧件。')
+ a.choice=+$('prefer').value;a.focus=+$('target').value;a.contract=+$('contract').value-1
+ if(a.contract<0)a.contract=null
+ if(a.contract!==null&&a.sand<40)return render('指定战法需要 40 印砂，请改为随机或先分解闲置战印。')
+ const before=a.sand,items=S.paidDrop(a,stage(),r)
+ for(const it of items){it.lock=it.q>=3;bag.unshift(it);if(!worn[it.id%3])worn[it.id%3]=it}
+ sel=items[0];$('contract').value='0';$('part').value='0';$('family').value='0';$('sort').selectedIndex=0
+ render('第 '+a.wins+' 次合格击杀　'+items.map(it=>S.tiers[it.q]+' '+names[it.id]).join('　／　')+'　印砂净变化 '+(a.sand-before))
+}
+function card(it,slot=false){
+ if(!it)return ''
+ const label=(slot?S.parts[it.id%3]+'槽 +'+levels[it.id%3]+'　':'#'+it.uid+'　')+S.tiers[it.q]+' '+names[it.id]
+ return '<button data-uid="'+it.uid+'" class="item r'+it.q+(sel===it?' chosen':'')+'"><span class="sigil">'+S.parts[it.id%3]+'</span><span><strong class="tone">'+label+'</strong><small>'+stars(it)+'　'+S.main[it.id%3]+' +'+pc(bonus(it))+(inUse(it)&&!slot?' · 出战':'')+(it.lock?' · 锁':'')+'</small></span></button>'
+}
+function detail(){
+ $('buttons').hidden=!sel;$('buttons').style.display=sel?'flex':'none'
+ if(!sel){$('detail').innerHTML='<p>点击战印，预览主属性、词条和套效的完整变化。</p>';return}
+ const i=sel.id%3,old=read(worn),next=[...worn];next[i]=sel;const after=read(next)
+ const lines=sel.sub.map((l,j)=>'<div class="row"><span>'+('ABC'[j])+' · '+S.lines[j][l.kind]+'　'+('DCBAS'[l.grade])+' 档</span><b>+'+pc(l.v)+'</b></div>').join('')
+ const metrics=x=>[x.dmg(0,0),x.dmg(1,0),x.dmg(2,0),x.dmg(3,0),x.dmg(0,2),x.dmg(1,1),x.hp,x.heal,x.mana]
+ const one=metrics(old),two=metrics(after)
+ const rows=['首领普攻','首领技能','首领召唤','首领装备','普通怪普攻','精英技能','生命上限','有效治疗','有效回蓝'].map((name,k)=>{
+ const d=two[k]-one[k];return '<tr><td>'+name+'</td><td>'+pc(one[k])+'</td><td>'+pc(two[k])+'</td><td class="'+(d<0?'down':'up')+'">'+(d?signed(d):'—')+'</td></tr>'}).join('')
+ const excess=Math.max(0,after.v[0][0]+after.v[1][0]-100)
+ $('detail').innerHTML='<h3 class="tone r'+sel.q+'">'+S.tiers[sel.q]+' '+names[sel.id]+'</h3><p>'+stars(sel)+'　已登记 '+a.counts[sel.id]+'/6　'+S.parts[i]+'槽 +'+levels[i]+'</p><div class="lead">'+S.main[i]+' +'+pc(bonus(sel))+'</div>'+lines+'<div class="notice">'+caption(old)+' → '+caption(after)+'</div><table><thead><tr><th>战印增幅</th><th>当前</th><th>试穿</th><th>变化</th></tr></thead><tbody>'+rows+'</tbody></table><p>普通攻击命中首领时，A、B 词条溢出 '+pc(excess)+'。</p>'
+ $('wear').disabled=inUse(sel);$('wear').textContent=inUse(sel)?'已佩戴':'下局佩戴'
+ $('lock').textContent=sel.lock?'解锁':'锁定';$('break').disabled=inUse(sel)||sel.lock;$('break').textContent='分解 +'+S.salvage[sel.q]
+}
+function render(msg){
+ confirmUid=null;$('confirm').hidden=true
+ if(msg)$('msg').textContent=msg
+ const b=S.band(stage()),s=read(worn),mature=a.wins>=27
+ $('preferLabel').hidden=mature;$('targetLabel').hidden=!mature;$('contractLabel').hidden=!mature
+ $('count').textContent='已击杀 '+a.wins+' 次';$('sand').textContent='印砂 '+a.sand
+ $('floor').textContent='固定掉落 2 枚　·　印砂 +'+S.sand[b]
+ $('space').textContent=bag.length+' / 36 + 2'
+ $('slots').innerHTML=worn.map((it,i)=>it?card(it,true):'<div class="notice">'+S.parts[i]+'槽　空</div>').join('')
+ $('set').textContent=caption(s)+(s.tr?'　'+['普攻 2% / 召唤 1%','技能 2% / 装备 1%','生命 2% / 首领普攻与技能 1%'][s.pair]:'')
+ $('alt').disabled=!s.three;$('alt').textContent=s.tr?'恢复两件效果':'切换三件变体'
+ $('levels').innerHTML=levels.map((v,i)=>'<div class="row"><span>'+S.parts[i]+'槽 +'+v+'　'+pc(4*v)+'</span><button data-up="'+i+'" '+(v===10||a.sand<S.price[v]?'disabled':'')+'>'+(v===10?'已满级':'强化 · '+S.price[v]+' 砂')+'</button></div>').join('')
+ const part=+$('part').value-1,family=+$('family').value-1
+ const found=bag.filter(it=>(part<0||it.id%3===part)&&(family<0||Math.floor(it.id/3)===family))
+ found.sort((m,n)=>($('sort').selectedIndex===1?n.q-m.q:0)||n.uid-m.uid)
+ $('bag').innerHTML=found.map(it=>card(it)).join('')||'<p style="margin-top:16px">暂无符合条件的战印</p>'
+ $('rates').innerHTML='<div class="row">'+S.rates[b].map((p,i)=>'<span class="tone r'+i+'">'+S.tiers[i]+' '+p+'%</span>').join('')+'</div><p>'+['紫及以上','橙及以上','红色'].map((l,i)=>l+'最多还需 '+([4,5,12][i]-a.pity[i])+' 次'+(b<i?'（本档冻结）':'')).join('　·　')+'</p><p>首次两件至少稀有，第二次第一件至少史诗。保底以合格击杀次数计，不额外增加掉落件数。</p>'
+ detail()
+}
+$('demo').onclick=()=>reset('demo');$('fresh').onclick=()=>reset('fresh');$('later').onclick=()=>reset('late')
+$('reward').onclick=drop;$('miss').onclick=()=>render('无合格击杀，战印、印砂与保底均未改变。')
+for(const id of ['stage','part','family','sort'])$(id).onchange=()=>render()
+for(const id of ['slots','bag'])$(id).onclick=e=>{const el=e.target.closest('[data-uid]');if(el){sel=bag.find(x=>x.uid===+el.dataset.uid);render('正在比较 '+names[sel.id]+'，下局佩戴后才改变出战位。')}}
+$('levels').onclick=e=>{const n=e.target.dataset.up;if(n!==undefined&&S.strengthen(a,levels,+n))render(S.parts[n]+'槽已升至 +'+levels[n]+'，强化由同槽所有单件共享。')}
+$('alt').onclick=()=>{alt=!alt;render('已调整下局套效。')}
+$('wear').onclick=()=>{if(!sel)return;worn[sel.id%3]=sel;if(!read(worn).three)alt=false;render('已更新模拟配装，不影响当前战斗。')}
+$('lock').onclick=()=>{if(sel)sel.lock=!sel.lock;render('锁定状态已更新。')}
+$('break').onclick=()=>{if(!sel||inUse(sel)||sel.lock)return;confirmUid=sel.uid;$('confirm').hidden=false
+ $('warn').textContent='分解 #'+sel.uid+' '+S.tiers[sel.q]+' '+names[sel.id]+'，获得 '+S.salvage[sel.q]+' 砂。'+(bag.filter(it=>it.id===sel.id).length===1?'这是该模板最后一件。':'')+'单件消失，模板星级和槽位强化保留。'}
+$('ok').onclick=()=>{if(!sel||sel.uid!==confirmUid||sel.lock||inUse(sel)||!bag.includes(sel))return
+ S.breakdown(a,sel);bag=bag.filter(it=>it!==sel);sel=bag[0]||null;render('已分解所选战印并登记印砂。')}
+$('cancel').onclick=()=>render('已取消分解。')
+reset('demo')
+</script></html>

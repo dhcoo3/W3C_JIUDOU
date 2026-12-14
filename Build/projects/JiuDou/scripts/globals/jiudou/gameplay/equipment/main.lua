@@ -58,17 +58,23 @@ end
 local function on_changed(hero, equipment, reason)
     stats.refresh(hero)
     auto_skill.refresh_hero(hero)
+    local forge = JiuDou.gameplay.equipment.forge
+    if forge and (reason == "pickup" or reason == "merge") then forge.feedback(hero, equipment, reason) end
 end
 
 local function on_failure(player_id, reason)
     if sync.get_local_player_id() == player_id then
         print("装备合成失败：" .. tostring(reason))
+        if jass.DisplayTimedTextToPlayer then
+            jass.DisplayTimedTextToPlayer(jass.Player(player_id), 0, 0, 3, "合成失败 · " .. tostring(reason))
+        end
     end
 end
 
 local function route_sync_message(message, sender_id)
     local parts = sync.split(message, "|")
-    if parts[1] == "DROP_RESULT" and parts[2] == "3" then
+    if not critical_enabled then return end
+    if parts[1] == "DROP_RESULT" and parts[2] == "3" and (sender_id == 0 or fallback_allowed) then
         drop.handle_result(parts)
     elseif parts[1] == "MERGE_REQUEST" or parts[1] == "MERGE_RESULT" then
         merge.handle_sync(parts, sender_id)
@@ -88,7 +94,8 @@ end
 ---@param hero_results HeroSelectionResult[] 英雄创建结果
 ---@param session_seed integer|nil 本局同步随机种子，可选
 ---@return boolean started_now 是否首次启动成功
-function module.start(hero_results, session_seed)
+---@param compare_late_drops boolean|nil QA 后期掉落对照，默认关闭
+function module.start(hero_results, session_seed, compare_late_drops)
     if started then
         return false
     end
@@ -102,6 +109,7 @@ function module.start(hero_results, session_seed)
             stop_child(tooltip)
             stop_child(courier)
             sync.stop()
+            instance.reset()
             started, critical_enabled, fallback_allowed = false, false, false
         end)
     end
@@ -130,7 +138,7 @@ function module.start(hero_results, session_seed)
         print("装备系统提示：当前多人模式不会本地随机掉落、合成或触发关键自动技能")
         return true
     end
-    drop.start(sync.broadcast, true)
+    drop.start(sync.broadcast, true, compare_late_drops)
     merge.start(hero_results, sync, true, on_changed, on_failure)
     auto_skill.start(hero_results)
     print(string.format("装备系统已启动：玩家=%d，同步=%s，合成快捷键=F2", active_player_count, tostring(sync_available)))

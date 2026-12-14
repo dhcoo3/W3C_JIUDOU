@@ -2,10 +2,10 @@
 local jass = J.Common
 local config = JiuDou.module("gameplay.runMode.config")
 local dialog = JiuDou.module("gameplay.runMode.dialog")
-local bottom_hud = JiuDou.module("gameplay.hud.bottom")
 local sync = JiuDou.module("platform.sync")
+local archive = JiuDou.module("platform.archive")
 local select_hero = JiuDou.module("gameplay.selectHero.main")
-local monster = JiuDou.module("gameplay.monster.main")
+local pve = JiuDou.module("gameplay.runMode.pve")
 local equipment = JiuDou.module("gameplay.equipment.main")
 local rogue = JiuDou.module("gameplay.rogue.main")
 local gold = JiuDou.module("gameplay.gold.main")
@@ -16,7 +16,11 @@ local damage_service = JiuDou.module("gameplay.combat.damage")
 local hero_stats = JiuDou.module("gameplay.hero.stats")
 local attribute_ui = JiuDou.module("gameplay.hero.ui.attributes")
 local attribute_tooltip = JiuDou.module("gameplay.hero.ui.attribute_tooltip")
+local skill_tooltip = JiuDou.module("gameplay.skill.tooltip")
+local mobility = JiuDou.module("gameplay.skill.mobility")
 local training = JiuDou.module("gameplay.training.main")
+local evolution = JiuDou.module("gameplay.evolution.main")
+local match = JiuDou.module("gameplay.runMode.match")
 
 local M = {}
 local SYNC_PREFIX = "JiuDouMode"
@@ -28,14 +32,10 @@ local lifecycle = JiuDou.core and JiuDou.core.lifecycle
 local started = false
 local startup_scheduled = false
 local sync_available = false
-local sync_trigger = nil
 local selection_applied = false
 local pve_startup_timer = nil
 local pve_startup_tasks = nil
 local pve_startup_index = 1
-local active_selection = nil
-local active_hero_results = nil
-local active_monster_seed = nil
 
 local function change_phase(name, data)
     if procedure == nil or type(procedure.change) ~= "function" then
@@ -64,17 +64,15 @@ local function show_local_status(message)
     end
 end
 
-local function finish_pve_startup()
+local function finish_pve_startup(selection, hero_results, monster_seed)
     local elapsed = 0
     if pve_startup_timer ~= nil and type(jass.TimerGetElapsed) == "function" then
         elapsed = math.max(0, tonumber(jass.TimerGetElapsed(pve_startup_timer)) or 0)
     end
     if pve_startup_timer ~= nil then
+        local scope = current_scope()
+        if scope ~= nil then scope:detach(pve_startup_timer) end
         if timer_service ~= nil and type(timer_service.cancel) == "function" then
-            local scope = current_scope()
-            if scope ~= nil and type(scope.detach) == "function" then
-                scope:detach(pve_startup_timer)
-            end
             timer_service.cancel(pve_startup_timer)
         else
             jass.PauseTimer(pve_startup_timer)
@@ -87,15 +85,15 @@ local function finish_pve_startup()
     pve_startup_index = 1
     show_local_status("游戏准备完成")
     change_phase("running", {
-        selection = active_selection,
-        hero_results = active_hero_results,
-        monster_seed = active_monster_seed,
+        selection = selection,
+        hero_results = hero_results,
+        monster_seed = monster_seed,
     })
     if events ~= nil then
         events.emit("game.running", {
-            selection = active_selection,
-            hero_results = active_hero_results,
-            monster_seed = active_monster_seed,
+            selection = selection,
+            hero_results = hero_results,
+            monster_seed = monster_seed,
         })
     end
 end
@@ -103,6 +101,11 @@ end
 local function start_pve_staged(selection, hero_results, monster_seed)
     hero_results = hero_results or {}
     local tasks = {}
+    table.insert(tasks, function() mobility.start(hero_results) end)
+    table.insert(tasks, function()
+        JiuDou.module("gameplay.gold.monster_rewards").start(hero_results)
+        JiuDou.module("gameplay.hud.kill_counter").start()
+    end)
     for _, result in ipairs(hero_results) do
         table.insert(tasks, function()
             if not hero_stats.register_hero(
@@ -160,30 +163,46 @@ local function start_pve_staged(selection, hero_results, monster_seed)
         end
     end)
     table.insert(tasks, function()
-        if selection.category == config.CATEGORY_TRAINING and not training.start(hero_results) then
-            print("训练场或 GM 面板未能启动")
+        if not skill_tooltip.start(hero_results) then
+            print("技能 Tooltip 未启动或当前客户端无本地英雄")
         end
     end)
-    -- Spawn monsters last, after all hero-side state and event handlers are ready.
     table.insert(tasks, function()
-        if selection.category == config.CATEGORY_PVE and not monster.start(selection, hero_results, monster_seed) then
-            print("PVE 刷怪系统未能启动或已经启动")
+        if selection.category == config.CATEGORY_TRAINING then
+            if not training.start(hero_results) then print("训练场或 GM 面板未能启动") end
+            if not evolution.start(selection, hero_results, monster_seed) then print("训练场专精未能启动") end
+        end
+    end)
+    -- 英雄侧服务和奖励队列就绪后再启动刷怪。
+    table.insert(tasks, function()
+        if selection.category == config.CATEGORY_PVE then
+            local ok, success = pcall(pve.start, selection, hero_results, monster_seed)
+            if not ok or not success then
+                print("PVE 初始化中止：" .. tostring(success))
+                match.abort("战斗准备失败，本局中止")
+                return false
+            end
         end
     end)
 
     pve_startup_tasks = tasks
     pve_startup_index = 1
+    -- 中止和正常切入 running 都会释放准备阶段，避免保留任务闭包和已销毁的计时器。
+    current_scope():own(function()
+        pve_startup_tasks, pve_startup_timer = nil, nil
+    end)
     show_local_status("英雄属性初始化中")
     local function step()
+        if procedure.current() ~= "prepare" then return end
         local task = pve_startup_tasks and pve_startup_tasks[pve_startup_index]
         if task == nil then
-            finish_pve_startup()
+            finish_pve_startup(selection, hero_results, monster_seed)
             return
         end
-        task()
+        if task() == false then return end
         pve_startup_index = pve_startup_index + 1
         if pve_startup_tasks[pve_startup_index] == nil then
-            finish_pve_startup()
+            finish_pve_startup(selection, hero_results, monster_seed)
         end
     end
 
@@ -193,7 +212,7 @@ local function start_pve_staged(selection, hero_results, monster_seed)
     if pve_startup_timer == nil
         and type(jass.CreateTimer) == "function"
         and type(jass.TimerStart) == "function" then
-        pve_startup_timer = jass.CreateTimer()
+        pve_startup_timer = JiuDou.core.resource.timer(current_scope(), jass.CreateTimer())
         jass.TimerStart(pve_startup_timer, 0.03, true, step)
     elseif pve_startup_timer == nil then
         while pve_startup_tasks ~= nil do step() end
@@ -201,11 +220,12 @@ local function start_pve_staged(selection, hero_results, monster_seed)
 end
 
 local function start_game_mode(selection, hero_results, monster_seed)
-    if started then return end
+    if started or match.is_finished() then return end
+    if selection.category == config.CATEGORY_PVE and not archive.authorized(config.stage(selection)) then
+        match.abort("关卡校验失败，本局中止")
+        return
+    end
     started = true
-    active_selection = selection
-    active_hero_results = hero_results
-    active_monster_seed = monster_seed
     print(string.format(
         "游戏模式已确定：category=%s, mode=%s, level=%s",
         selection.category,
@@ -243,7 +263,11 @@ local function apply_selection(selection)
         print("模式选择无效：" .. tostring(message))
         return
     end
-    if selection_applied then return end
+    if selection_applied or procedure.current() ~= "mode_select" then return end
+    if selection.category == config.CATEGORY_PVE and not archive.select(config.stage(selection)) then
+        print("拒绝未解锁的 PVE 关卡")
+        return
+    end
 
     selection_applied = true
     dialog.close()
@@ -252,17 +276,20 @@ local function apply_selection(selection)
         if events ~= nil then
             events.emit("mode.selected", selection)
         end
-        show_local_status("属性系统准备中")
+        local stage = config.stage(selection)
+        show_local_status((stage and ("第 " .. stage .. " 关 · ") or "") .. "属性系统准备中")
         if not rogue.preload(function()
+            if procedure.current() ~= "hero_select" then return end
             show_local_status("属性系统准备完成，进入英雄选择")
             local ok, started_or_error = pcall(select_hero.start, selection, start_game_mode)
             if not ok then
                 print("选将流程异常：" .. tostring(started_or_error))
-            elseif not started_or_error then
-                print("选将流程启动失败")
+            end
+            if (not ok or not started_or_error) and procedure.current() == "hero_select" then
+                match.abort("英雄选择失败，本局中止")
             end
         end) then
-            print("属性系统预热启动失败")
+            match.abort("属性准备失败，本局中止")
         end
         return
     end
@@ -275,8 +302,9 @@ local function register_sync()
         return false
     end
 
-    sync_trigger = jass.CreateTrigger()
+    local sync_trigger = jass.CreateTrigger()
     jass.TriggerAddAction(sync_trigger, function()
+        if sync.get_sync_player() ~= jass.Player(0) then return end
         local selection, message = config.decode(sync.get_sync_data())
         if selection == nil then
             print("收到无效的模式同步数据：" .. tostring(message))
@@ -286,10 +314,10 @@ local function register_sync()
     end)
     if not sync.register_sync_data(sync_trigger, SYNC_PREFIX, false) then
         jass.DestroyTrigger(sync_trigger)
-        sync_trigger = nil
         print("警告：同步事件注册失败，当前仅支持单机模式选择测试")
         return false
     end
+    JiuDou.core.resource.trigger(current_scope(), sync_trigger)
     return true
 end
 
@@ -299,22 +327,47 @@ local function on_selection(selection)
         print("模式选择编码失败：" .. tostring(message))
         return
     end
-    if sync_available then sync.send_sync_data(SYNC_PREFIX, data) end
-    apply_selection(selection)
+    -- 单机沿用即时切换。联机只有房主发送一次，所有客户端在同一同步事件里切换阶段。
+    local multiplayer = false
+    for id = 1, 11 do
+        local player = jass.Player(id)
+        if jass.GetPlayerSlotState(player) == jass.PLAYER_SLOT_STATE_PLAYING
+            and jass.GetPlayerController(player) == jass.MAP_CONTROL_USER then
+            multiplayer = true
+            break
+        end
+    end
+    if multiplayer and not sync_available then
+        match.abort("同步不可用，无法开始多人游戏")
+    elseif not multiplayer then
+        apply_selection(selection)
+    elseif jass.GetLocalPlayer() == jass.Player(0) then
+        sync.send_sync_data(SYNC_PREFIX, data)
+    end
 end
 
 function M.start()
     if started or startup_scheduled then return false end
     startup_scheduled = true
     local function start_mode_selection()
+        if procedure.current() ~= "mode_select" then return end
         local ok, message = pcall(function()
             sync_available = register_sync()
-            --if not bottom_hud.show() then
-            --    print("主面板 启动失败：" .. bottom_hud.get_last_error())
-            --end
-            dialog.show_root(on_selection)
+            archive.prepare(current_scope(), function()
+                if procedure.current() ~= "mode_select" then return end
+                show_local_status(archive.status(jass.GetPlayerId(jass.GetLocalPlayer())))
+                local kk = JiuDou.platform.kk
+                if kk then
+                    local ready, err = pcall(kk.init)
+                    if not ready then print("JD_KK init " .. tostring(err)) end
+                end
+                dialog.show_root(on_selection)
+            end)
         end)
-        if not ok then print("模式选择启动失败：" .. tostring(message)) end
+        if not ok then
+            print("模式选择启动失败：" .. tostring(message))
+            match.abort("模式选择失败，本局中止")
+        end
     end
 
     if timer_service ~= nil and type(timer_service.after) == "function" then

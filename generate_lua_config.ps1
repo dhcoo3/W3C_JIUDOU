@@ -262,6 +262,11 @@ function Write-SlkModule {
         foreach ($key in $Sections[$rawcode].Keys) {
             $entry[$key] = $Sections[$rawcode][$key]
         }
+        # 英雄头像的第一行取专有名，等级行才取单位名称。沿用表内英雄名，保留手填专有名。
+        if ($ClassName -eq 'unit' -and $entry['Primary'] -and $entry['Name'] -and -not $entry['Propernames']) {
+            $entry['Propernames'] = $entry['Name']
+            $entry['nameCount'] = 1
+        }
         $lines.Add($FunctionName + '(' + (ConvertTo-LuaValue $entry 0) + ')')
         $lines.Add('')
     }
@@ -366,6 +371,8 @@ function Validate-MonsterExperience {
         $variantCount++
 
         $experience = Get-RequiredUnitInteger $unit $rawcode 'expReward'
+        $lumber = Get-RequiredUnitInteger $unit $rawcode 'lumberReward'
+        if ($lumber -lt 0) { throw "木材掉落不能为负数：$rawcode" }
         $gold = Get-RequiredUnitInteger $unit $rawcode 'goldRep'
         if ($base -eq 'G0M1') {
             if ($experience -ne 0 -or $gold -le 0) { throw "金币怪经验/金币奖励无效：$rawcode" }
@@ -930,14 +937,6 @@ function New-EquipmentStatAbilities {
     $regenHundredthNegativeTens = New-ScaledDigitValues 0.1 $true
     $regenHundredthNegativeHundreds = New-ScaledDigitValues 1.0 $true
     $regenHundredthNegativeThousands = New-ScaledDigitValues 10.0 $true
-    $speedTenthUnits = New-ScaledDigitValues 0.1 $false
-    $speedTenthTens = New-ScaledDigitValues 1.0 $false
-    $speedTenthHundreds = New-ScaledDigitValues 10.0 $false
-    $speedTenthThousands = New-ScaledDigitValues 100.0 $false
-    $speedTenthNegativeUnits = New-ScaledDigitValues 0.1 $true
-    $speedTenthNegativeTens = New-ScaledDigitValues 1.0 $true
-    $speedTenthNegativeHundreds = New-ScaledDigitValues 10.0 $true
-    $speedTenthNegativeThousands = New-ScaledDigitValues 100.0 $true
     $definitions = @(
         # AIlf 采用 UnitMaxState 兼容写法：临时添加反向生命值、设置等级、移除后写入目标差额。
         @{ Rawcode = 'EH00'; Parent = 'AIlf'; Name = '英雄生命状态增加个位'; Values = $negativeUnits },
@@ -958,18 +957,22 @@ function New-EquipmentStatAbilities {
         @{ Rawcode = 'ED01'; Parent = 'AItg'; Name = '装备隐藏攻击十位'; Values = $tens },
         @{ Rawcode = 'ED02'; Parent = 'AItg'; Name = '装备隐藏攻击百位'; Values = $hundreds },
         @{ Rawcode = 'ED03'; Parent = 'AItg'; Name = '装备隐藏攻击千位'; Values = $thousands },
+        @{ Rawcode = 'ED04'; Parent = 'AItg'; Name = '装备隐藏攻击万位'; Values = $tenThousands },
         @{ Rawcode = 'EDN0'; Parent = 'AItg'; Name = '装备隐藏攻击减少个位'; Values = $negativeUnits },
         @{ Rawcode = 'EDN1'; Parent = 'AItg'; Name = '装备隐藏攻击减少十位'; Values = $negativeTens },
         @{ Rawcode = 'EDN2'; Parent = 'AItg'; Name = '装备隐藏攻击减少百位'; Values = $negativeHundreds },
         @{ Rawcode = 'EDN3'; Parent = 'AItg'; Name = '装备隐藏攻击减少千位'; Values = $negativeThousands },
+        @{ Rawcode = 'EDN4'; Parent = 'AItg'; Name = '装备隐藏攻击减少万位'; Values = $negativeTenThousands },
         @{ Rawcode = 'EA00'; Parent = 'AId1'; Name = '装备隐藏护甲十分位'; Values = $armorTenthUnits },
         @{ Rawcode = 'EA01'; Parent = 'AId1'; Name = '装备隐藏护甲个位'; Values = $armorTenthTens },
         @{ Rawcode = 'EA02'; Parent = 'AId1'; Name = '装备隐藏护甲十位'; Values = $armorTenthHundreds },
         @{ Rawcode = 'EA03'; Parent = 'AId1'; Name = '装备隐藏护甲百位'; Values = $armorTenthThousands },
+        @{ Rawcode = 'EA04'; Parent = 'AId1'; Name = '装备隐藏护甲千位'; Values = $thousands },
         @{ Rawcode = 'EAN0'; Parent = 'AId1'; Name = '装备隐藏护甲减少十分位'; Values = $armorTenthNegativeUnits },
         @{ Rawcode = 'EAN1'; Parent = 'AId1'; Name = '装备隐藏护甲减少个位'; Values = $armorTenthNegativeTens },
         @{ Rawcode = 'EAN2'; Parent = 'AId1'; Name = '装备隐藏护甲减少十位'; Values = $armorTenthNegativeHundreds },
         @{ Rawcode = 'EAN3'; Parent = 'AId1'; Name = '装备隐藏护甲减少百位'; Values = $armorTenthNegativeThousands },
+        @{ Rawcode = 'EAN4'; Parent = 'AId1'; Name = '装备隐藏护甲减少千位'; Values = $negativeThousands },
         @{ Rawcode = 'EM00'; Parent = 'AImb'; Name = '装备隐藏法力正个位'; Values = $units },
         @{ Rawcode = 'EM01'; Parent = 'AImb'; Name = '装备隐藏法力正十位'; Values = $tens },
         @{ Rawcode = 'EM02'; Parent = 'AImb'; Name = '装备隐藏法力正百位'; Values = $hundreds },
@@ -994,14 +997,13 @@ function New-EquipmentStatAbilities {
         @{ Rawcode = 'ESN1'; Parent = 'AIrm'; Name = '装备隐藏法力回复负十分位'; Values = $regenHundredthNegativeTens },
         @{ Rawcode = 'ESN2'; Parent = 'AIrm'; Name = '装备隐藏法力回复负个位'; Values = $regenHundredthNegativeHundreds },
         @{ Rawcode = 'ESN3'; Parent = 'AIrm'; Name = '装备隐藏法力回复负十位'; Values = $regenHundredthNegativeThousands },
-        @{ Rawcode = 'ET00'; Parent = 'AIsx'; Name = '装备隐藏攻速正十分位'; Values = $speedTenthUnits },
-        @{ Rawcode = 'ET01'; Parent = 'AIsx'; Name = '装备隐藏攻速正个位'; Values = $speedTenthTens },
-        @{ Rawcode = 'ET02'; Parent = 'AIsx'; Name = '装备隐藏攻速正十位'; Values = $speedTenthHundreds },
-        @{ Rawcode = 'ET03'; Parent = 'AIsx'; Name = '装备隐藏攻速正百位'; Values = $speedTenthThousands },
-        @{ Rawcode = 'ETN0'; Parent = 'AIsx'; Name = '装备隐藏攻速负十分位'; Values = $speedTenthNegativeUnits },
-        @{ Rawcode = 'ETN1'; Parent = 'AIsx'; Name = '装备隐藏攻速负个位'; Values = $speedTenthNegativeTens },
-        @{ Rawcode = 'ETN2'; Parent = 'AIsx'; Name = '装备隐藏攻速负十位'; Values = $speedTenthNegativeHundreds },
-        @{ Rawcode = 'ETN3'; Parent = 'AIsx'; Name = '装备隐藏攻速负百位'; Values = $speedTenthNegativeThousands }
+        # 来源按整数百分点拆位。AIsx 的 Isx1 用小数倍率，1 个百分点写 0.01。
+        @{ Rawcode = 'ET01'; Parent = 'AIsx'; Name = '装备隐藏攻速正个位'; Values = (New-ScaledDigitValues 0.01 $false) },
+        @{ Rawcode = 'ET02'; Parent = 'AIsx'; Name = '装备隐藏攻速正十位'; Values = (New-ScaledDigitValues 0.1 $false) },
+        @{ Rawcode = 'ET03'; Parent = 'AIsx'; Name = '装备隐藏攻速正百位'; Values = (New-ScaledDigitValues 1.0 $false) },
+        @{ Rawcode = 'ETN1'; Parent = 'AIsx'; Name = '装备隐藏攻速负个位'; Values = (New-ScaledDigitValues 0.01 $true) },
+        @{ Rawcode = 'ETN2'; Parent = 'AIsx'; Name = '装备隐藏攻速负十位'; Values = (New-ScaledDigitValues 0.1 $true) },
+        @{ Rawcode = 'ETN3'; Parent = 'AIsx'; Name = '装备隐藏攻速负百位'; Values = (New-ScaledDigitValues 1.0 $true) }
     )
     foreach ($definition in $definitions) {
         if ($ExistingAbilities.Contains($definition.Rawcode)) {
@@ -1015,18 +1017,18 @@ function New-EquipmentStatAbilities {
         luaData = [ordered]@{
             healthDecrease = @('EHN0', 'EHN1', 'EHN2', 'EHN3', 'EHN4', 'EHN5', 'EHN6')
             healthIncrease = @('EH00', 'EH01', 'EH02', 'EH03', 'EH04', 'EH05', 'EH06')
-            attack = @('ED00', 'ED01', 'ED02', 'ED03')
-            attackDecrease = @('EDN0', 'EDN1', 'EDN2', 'EDN3')
-            armor = @('EA00', 'EA01', 'EA02', 'EA03')
-            armorDecrease = @('EAN0', 'EAN1', 'EAN2', 'EAN3')
+            attack = @('ED00', 'ED01', 'ED02', 'ED03', 'ED04')
+            attackDecrease = @('EDN0', 'EDN1', 'EDN2', 'EDN3', 'EDN4')
+            armor = @('EA00', 'EA01', 'EA02', 'EA03', 'EA04')
+            armorDecrease = @('EAN0', 'EAN1', 'EAN2', 'EAN3', 'EAN4')
             manaPositive = @('EM00', 'EM01', 'EM02', 'EM03')
             manaNegative = @('EMN0', 'EMN1', 'EMN2', 'EMN3')
             manaRegenPositive = @('ES00', 'ES01', 'ES02', 'ES03')
             manaRegenNegative = @('ESN0', 'ESN1', 'ESN2', 'ESN3')
             lifeRegenPositive = @('ER00', 'ER01', 'ER02', 'ER03')
             lifeRegenNegative = @('ERN0', 'ERN1', 'ERN2', 'ERN3')
-            attackSpeedPositive = @('ET00', 'ET01', 'ET02', 'ET03')
-            attackSpeedNegative = @('ETN0', 'ETN1', 'ETN2', 'ETN3')
+            attackSpeedPositive = @('ET01', 'ET02', 'ET03')
+            attackSpeedNegative = @('ETN1', 'ETN2', 'ETN3')
         }
     }
 }
@@ -1098,7 +1100,8 @@ function New-EquipmentConfig {
     foreach ($templateId in $templates.Keys) {
         $template = $templates[$templateId]
         # 百分比属性是装备来源字段；旧工作簿缺少时按 0 兼容，不改变现有装备平衡。
-        foreach ($optionalField in @('basicAttackBonusPercent', 'healthAmplificationPercent')) {
+        foreach ($optionalField in @('basicAttackBonusPercent', 'healthAmplificationPercent',
+                'moveSpeed', 'attackSpeedPercent', 'primaryBonus', 'skillDamagePercent')) {
             if (-not $template.Contains($optionalField) -or $null -eq $template[$optionalField]) {
                 $template[$optionalField] = 0
             }
@@ -1129,7 +1132,7 @@ function New-EquipmentConfig {
         }
     }
 
-    $allowedAutoEvents = @('on_interval', 'on_attack', 'on_attack_hit', 'on_kill')
+    $allowedAutoEvents = @('on_interval', 'on_attack_hit', 'on_kill')
     $allowedAutoHandlers = @('area_damage', 'single_damage', 'heal_percent', 'heal_primary')
     $autoSkills = ConvertTo-ObjectConfig $AutoTable.Sections
     foreach ($autoId in $autoSkills.Keys) {
@@ -1150,14 +1153,14 @@ function New-EquipmentConfig {
             if ($handler -eq 'area_damage') {
                 $auto.description = "每$([int]$auto.interval)秒自动对周围敌人造成$($formula)的魔法伤害。"
             } elseif ([int]$auto.chance -ge 100) {
-                $auto.description = "攻击时对目标造成$($formula)的魔法伤害。"
+                $auto.description = "普攻命中时对目标造成$($formula)的魔法伤害。"
             } else {
-                $auto.description = "攻击时有$([int]$auto.chance)%概率对目标造成$($formula)的魔法伤害。"
+                $auto.description = "普攻命中时有$([int]$auto.chance)%概率对目标造成$($formula)的魔法伤害。"
             }
         }
     }
 
-    $allowedPassiveEvents = @('none', 'on_interval', 'on_attack', 'on_attack_hit', 'on_kill')
+    $allowedPassiveEvents = @('none', 'on_interval', 'on_attack_hit', 'on_kill')
     $allowedPassiveHandlers = @(
         'stat_attack', 'stat_health', 'stat_armor',
         'stat_basic_attack_bonus_percent', 'stat_health_amplification_percent',
@@ -1177,7 +1180,7 @@ function New-EquipmentConfig {
         }
         if ($handler -eq 'single_damage') {
             $formula = Get-EquipmentDamageFormulaText $passive "passive/$passiveId"
-            $passive.description = "攻击时有$([int]$passive.chance)%概率造成$($formula)的额外魔法伤害。"
+            $passive.description = "普攻命中时有$([int]$passive.chance)%概率造成$($formula)的额外魔法伤害。"
         }
     }
 
@@ -1356,7 +1359,8 @@ function Get-BossAffixDataAValue {
             return [int][math]::Floor(($health * $baseValue + 99) / 100)
         }
         'frost' { return 0 }
-        { $_ -in @('move_speed', 'attack_speed_percent', 'armor', 'life_regen', 'bash', 'feedback') } {
+        'attack_speed_percent' { return $baseValue / 100.0 }
+        { $_ -in @('move_speed', 'armor', 'life_regen', 'bash', 'feedback') } {
             return $baseValue
         }
         default { throw "不支持的 Boss 词缀类型：$kind" }
@@ -1495,9 +1499,10 @@ function New-BossAffixData {
                     $extraFields.HeroDur = [int]$definition.duration
                 }
                 'feedback' {
-                    $extraFields.DataB = [int]$definition.secondaryValue
+                    # Afbk 的 A/C 是消耗点数，B/D 是每点法力产生的伤害倍率。
+                    $extraFields.DataB = [int]$definition.secondaryValue / 100.0
                     $extraFields.DataC = [int]$definition.baseValue
-                    $extraFields.DataD = [int]$definition.secondaryValue
+                    $extraFields.DataD = $extraFields.DataB
                 }
             }
             $rawcode = 'ZB' + (ConvertTo-Base36Pair $rawcodeIndex)
@@ -1616,7 +1621,7 @@ function Apply-RoguelikeObjectOverrides {
 
     $AbilityTable.Sections['A0W3']['DataA'] = @(0, 0)
     $AbilityTable.Sections['A0W3']['DataB'] = @(0, 0)
-    $AbilityTable.Sections['A0W3']['Ubertip'] = '攻击时叠加齐天战意并提高暴击概率。层数、持续时间与暴击伤害由 Lua 结算。'
+    $AbilityTable.Sections['A0W3']['SelectUbertip'] = '攻击时叠加齐天战意并提高暴击概率。层数、持续时间与暴击伤害由 Lua 结算。'
     $AbilityTable.Sections['A0W3']['Researchubertip'] = '攻击时叠加齐天战意并提高暴击概率。层数、持续时间与暴击伤害由 Lua 结算。'
 
     foreach ($rawcode in @('A0N1', 'A0N2', 'A0B1', 'A0E1')) {
@@ -1652,7 +1657,7 @@ function Apply-RoguelikeObjectOverrides {
     }
     $AbilityTable.Sections['A0E3']['DataA'] = @(0, 0, 0)
     $AbilityTable.Sections['A0E4']['DataA'] = @(0, 0)
-    $AbilityTable.Sections['A0E4']['Ubertip'] = '指定区域召唤食尸鬼协战。冷却：<A0E4,Cool1> / <A0E4,Cool2> 秒；耗魔：<A0E4,Cost1> / <A0E4,Cost2>。军团存在时再次按 R 可献祭最近的一只食尸鬼并恢复生命；献祭治疗受本次召唤的总量上限约束。'
+    $AbilityTable.Sections['A0E4']['SelectUbertip'] = '指定区域召唤食尸鬼协战。冷却：<A0E4,Cool1> / <A0E4,Cool2> 秒；耗魔：<A0E4,Cost1> / <A0E4,Cost2>。军团存在时再次按 R 可献祭最近的一只食尸鬼并恢复生命；献祭治疗受本次召唤的总量上限约束。'
     $AbilityTable.Sections['A0E4']['Researchubertip'] = '指定区域召唤食尸鬼协战。冷却：<A0E4,Cool1> / <A0E4,Cool2> 秒；耗魔：<A0E4,Cost1> / <A0E4,Cost2>。军团存在时再次按 R 可献祭最近的一只食尸鬼并恢复生命。'
     # A0E2 and A0E4 are both point-target Channel spells. They must not share
     # the same base order ID or Warcraft may dispatch the click to the other spell.
@@ -1668,7 +1673,7 @@ function Apply-RoguelikeObjectOverrides {
     $AbilityTable.Sections['A0E3']['DataC'] = @(0, 0, 0)
     $AbilityTable.Sections['A0E3']['Name'] = '霜之哀伤·饥渴'
     $AbilityTable.Sections['A0E3']['Tip'] = '霜之哀伤·饥渴(|cffffcc00E|r)'
-    $AbilityTable.Sections['A0E3']['Ubertip'] = '普通攻击积攒魂魄，最多 5 层；6 秒未攻击则消退。满层后的下一次攻击触发强化斩击。当前层数显示在技能图标旁，并可在 Buff 栏看到状态图标。'
+    $AbilityTable.Sections['A0E3']['SelectUbertip'] = '普通攻击积攒魂魄，最多 5 层；6 秒未攻击则消退。满层后的下一次攻击触发强化斩击。当前层数显示在技能图标旁，并可在 Buff 栏看到状态图标。'
     $AbilityTable.Sections['A0E3']['Researchtip'] = '学习霜之哀伤·饥渴(|cffffcc00E|r) - [等级 %d]'
     $AbilityTable.Sections['A0E3']['Researchubertip'] = '普通攻击积攒魂魄，最多 5 层；6 秒未攻击则消退。满层后的下一次攻击触发强化斩击。'
     $AbilityTable.Sections['A0E3']['Art'] = 'war3mapImage\selectHero\skills\a0e3.blp'
@@ -1742,9 +1747,10 @@ function Apply-RoguelikeObjectOverrides {
         Cost = @(0)
         Rng = @(99999)
         Area = @(0)
-        DataA = @(0)
+        # ACcr 的 A/B/C 分别是移速、攻速、伤害降低。无肉鸽表时沿用 20% 移速减益。
+        DataA = @(0.20)
         DataB = @(0)
-        DataC = @(20)
+        DataC = @(0)
         DataD = @(0)
         DataE = @(0)
         BuffID = @('B0N1')
@@ -1814,7 +1820,7 @@ function Apply-RoguelikeObjectOverrides {
         Name = '贯日箭视觉马甲'
         Tip = '贯日箭视觉马甲'
         Ubertip = '后羿贯日箭的移动特效载体。'
-        file = 'war3mapModel\houyi_q_arrow.mdx'
+        file = 'war3mapModel\jdv_quill.mdx'
         HP = 1
         mana0 = 0
         manaN = 0
@@ -1922,7 +1928,9 @@ function Apply-SkillFormulaTooltips {
             } else {
                 continue
             }
-            foreach ($field in @('Ubertip', 'Researchubertip')) {
+            # Ubertip 专门留空给运行时自定义 Tooltip，静态说明改存到
+            # SelectUbertip，供选将界面和运行时 Tooltip 读取。
+            foreach ($field in @('SelectUbertip', 'Researchubertip')) {
                 $original = [string]$AbilityTable.Sections[$skill][$field]
                 $AbilityTable.Sections[$skill][$field] = $original + '|n' + $formula
             }
@@ -2034,6 +2042,11 @@ function New-RoguelikeConfig {
     foreach ($skill in @('A0N1', 'A0N2', 'A0N3', 'A0N4')) {
         if ([int]$skillCounts["H0N0`:$skill"] -ne 2) {
             throw "后羿每个技能必须恰有两个肉鸽效果：$skill"
+        }
+    }
+    foreach ($skill in @('A0B1', 'A0B2', 'A0B3', 'A0B4')) {
+        if ([int]$skillCounts["H0B0`:$skill"] -ne 2) {
+            throw "牛魔王每个技能必须恰有两个肉鸽效果：$skill"
         }
     }
     $houyiQProjectileEffect = $effects['R_H_Q_TARGET']
@@ -2222,6 +2235,20 @@ function New-AttributeConfig {
         attack_speed_percent = 'derived_attack_speed_percent'
         basic_attack_bonus_percent = 'derived_basic_attack_bonus_percent'
         health_amplification_percent = 'derived_health_amplification_percent'
+        skill_damage_percent = 'derived_skill_damage_percent'
+        primary_total = 'derived_primary_total'
+        hit_percent = 'runtime_stat'
+        dodge_percent = 'runtime_stat'
+        basic_crit_percent = 'runtime_stat'
+        skill_crit_percent = 'runtime_stat'
+        basic_crit_damage_percent = 'runtime_stat'
+        skill_crit_damage_percent = 'runtime_stat'
+        mana_regen = 'runtime_stat'
+        lifesteal_percent = 'runtime_stat'
+        armor_penetration = 'runtime_stat'
+        damage_reduction_percent = 'runtime_stat'
+        lumber_drop_bonus_percent = 'runtime_stat'
+        kill_bonus_percent = 'runtime_stat'
     }
     $defaults = [ordered]@{
         attack_speed_percent = [ordered]@{
@@ -2332,6 +2359,31 @@ try {
     $equipmentComboTable = Read-ExcelObjectTable $equipmentPath 'combo' 'comboPieceId'
 
     Apply-RoguelikeObjectOverrides $unitTable $abilityTable
+    # ability.xlsx 的 Data 列是整数。仅转换这三个单级技能的百分数字段。
+    # AEsh 的 B 为移速影响，Afbk 的 B 为对普通单位的法力反馈伤害倍率。
+    foreach ($code in @('A6B2', 'A9B2', 'A9S7')) {
+        $row = $abilityTable.Sections[$code]
+        $parent = if ($code -eq 'A9S7') { 'Afbk' } else { 'AEsh' }
+        if ($row._parent -ne $parent -or $row.levels -ne 1 -or -not $row.Contains('DataB')) {
+            throw "请检查 $code 的原生技能类型、等级和 DataB 单位"
+        }
+        $row.DataB = [int]$row.DataB / 100.0
+    }
+    # 只处理由自定义技能面板接管的英雄技能，保留隐藏技能和系统技能的原生说明。
+    $heroSkillIds = [ordered]@{}
+    foreach ($unitRawcode in $unitTable.Sections.Keys) {
+        $unit = $unitTable.Sections[$unitRawcode]
+        if (-not $unit.Contains('Primary') -or [string]::IsNullOrWhiteSpace([string]$unit.Primary)) { continue }
+        if (-not $unit.Contains('heroAbilList')) { continue }
+        foreach ($skillRawcode in ([string]$unit.heroAbilList -split ',')) {
+            $skillRawcode = $skillRawcode.Trim()
+            if ($skillRawcode -and $abilityTable.Sections.Contains($skillRawcode)) {
+                $heroSkillIds[$skillRawcode] = $true
+                $abilityTable.Sections[$skillRawcode]['Tip'] = ''
+                $abilityTable.Sections[$skillRawcode]['Ubertip'] = ''
+            }
+        }
+    }
     # 肉鸽覆盖会追加 u0W1 召唤物，因此必须在所有单位覆盖完成后统一写入战斗类型。
     Apply-CombatUnitTypeOverrides $unitTable
     Validate-MonsterExperience $unitTable.Sections
@@ -2349,6 +2401,41 @@ try {
     }
 
     $mysteryShopData = New-MysteryShopConfig $mysteryShopLocationsTable $mysteryShopStockTable $mysteryShopConsumableTable $unitTable.Sections $itemTable.Sections $abilityTable.Sections
+    # 直接读取本局图鉴，使用同一顺序生成 IR01..IR36 的原生右键拾取物。
+    $reader = New-Object System.Diagnostics.ProcessStartInfo
+    $reader.FileName = Join-Path $PSScriptRoot 'Build\vendor\w3x2lni\bin\w3x2lni-lua.exe'
+    $reader.WorkingDirectory = $projectDirectory
+    $reader.Arguments = '-e "JiuDou={publish=function() end}; local c=dofile(''scripts/globals/jiudou/gameplay/adventure/catalog.lua''); for i,v in ipairs(c.items) do print(i,v[1],v[2]) end"'
+    $reader.UseShellExecute = $false
+    $reader.CreateNoWindow = $true
+    $reader.RedirectStandardOutput = $true
+    $reader.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    $export = [System.Diagnostics.Process]::Start($reader)
+    try {
+        $rows = @($export.StandardOutput.ReadToEnd().TrimEnd() -split '\r?\n')
+        $export.WaitForExit()
+        if ($export.ExitCode -ne 0 -or $rows.Count -ne 36) { throw '遗物图鉴读取失败或数量不符' }
+    } finally { $export.Dispose() }
+    if ($abilityTable.Sections.Contains('ARL0')) { throw '遗物拾取技能编号冲突 ARL0' }
+    # 使用原生能量书的拾取行为，原生三围增量全部清零，效果由 Lua 按拾取者结算。
+    $abilityTable.Sections['ARL0'] = [ordered]@{
+        _parent='AIim'; Name='九域遗物拾取'; hero=0; item=1; levels=1
+        DataA=0; DataB=0; DataC=0; DataD=0; Cool=0; Cost=0
+    }
+    for ($i=1; $i -le $rows.Count; $i++) {
+        $fields = @($rows[$i-1] -split "\t")
+        $code = 'IR{0:D2}' -f $i
+        if ($fields.Count -ne 3 -or [int]$fields[0] -ne $i -or $itemTable.Sections.Contains($code)) {
+            throw "遗物图鉴字段错误或物品编号冲突 $code"
+        }
+        $itemTable.Sections[$code] = [ordered]@{
+            _parent='tint'; Name=$fields[1]; Description=$fields[2]; Tip=$fields[1]
+            Ubertip=$fields[2]+'|n右键拾取，重复拾取后消失。'
+            abilList='ARL0'; class='PowerUp'; Level=1; goldcost=0; lumbercost=0
+            drop=0; droppable=0; sellable=0; pawnable=0; perishable=1; powerup=1
+            uses=1; usable=1; isEquipment=0; equipLevel=0; mergeable=0
+        }
+    }
     $units = ConvertTo-ObjectConfig $unitTable.Sections
     Assert-CombatUnitTypes $units
     foreach ($rawcode in @($units.Keys)) {
@@ -2379,8 +2466,14 @@ try {
     }
     # 初始攻速是项目运行时配置，不属于 Warcraft 单位物编字段。
     foreach ($rawcode in @($unitTable.Sections.Keys)) {
+        # 普通近战、远程怪的所有难度变体只在战场显示。大写 ID 还需关闭英雄圆点。
+        $row = $unitTable.Sections[$rawcode]
+        if ($row.Contains('baseUnitId') -and $row.baseUnitId -cmatch '^N[1-9][MR]1$') {
+            $row['hideOnMinimap'] = 1
+            $row['hideHeroMinimap'] = 1
+        }
         [void]$unitTable.Sections[$rawcode].Remove('initialAttackSpeedPercent')
-        foreach ($field in @('baseUnitId', 'modeId', 'difficultyLevel', 'tier', 'poolId', 'dropLevelMin', 'dropLevelMax', 'dropChancePercent', 'maxDrops', 'goldRep', 'expReward')) {
+        foreach ($field in @('baseUnitId', 'modeId', 'difficultyLevel', 'tier', 'poolId', 'dropLevelMin', 'dropLevelMax', 'dropChancePercent', 'maxDrops', 'goldRep', 'expReward', 'lumberReward')) {
             [void]$unitTable.Sections[$rawcode].Remove($field)
         }
     }
@@ -2397,14 +2490,15 @@ try {
         $roguelikeRuntimeTable = Read-ExcelObjectTable $roguelikePath 'skill_runtime' 'runtimeId'
         $attributeTable = Read-ExcelObjectTable $roguelikePath 'attributes' 'attributeId'
         $roguelikeData = New-RoguelikeConfig $roguelikeSettingsTable $roguelikeEffectsTable $roguelikeRuntimeTable $units (ConvertTo-ObjectConfig $abilityTable.Sections)
+        $abilityTable.Sections['R0H1'].DataA = @([int]$roguelikeData.lua.skillRuntime['H0N0']['A0N3'].slowPercent / 100.0)
         Apply-SkillFormulaTooltips $roguelikeData $abilityTable
         # AOcr stores its normal button text and extended tooltip per level.
         # A scalar only replaces rank 1, leaving inherited Critical Strike text
         # visible after the passive is upgraded.
         $frostmourneTip = [string]$abilityTable.Sections['A0E3']['Tip']
-        $frostmourneUbertip = [string]$abilityTable.Sections['A0E3']['Ubertip']
+        $frostmourneSelectUbertip = [string]$abilityTable.Sections['A0E3']['SelectUbertip']
         $abilityTable.Sections['A0E3']['Tip'] = @($frostmourneTip, $frostmourneTip, $frostmourneTip)
-        $abilityTable.Sections['A0E3']['Ubertip'] = @($frostmourneUbertip, $frostmourneUbertip, $frostmourneUbertip)
+        $abilityTable.Sections['A0E3']['SelectUbertip'] = @($frostmourneSelectUbertip, $frostmourneSelectUbertip, $frostmourneSelectUbertip)
         $armyRuntime = $roguelikeData.lua.skillRuntime['H0E0']['A0E4']
         if ($null -eq $armyRuntime -or -not $armyRuntime.Contains('summonCooldown') -or -not $armyRuntime.Contains('summonManaCost')) {
             throw '阿尔萨斯亡灵大军缺少原生冷却或法力消耗配置：H0E0/A0E4'
@@ -2448,6 +2542,19 @@ try {
     }
 
     $abilities = ConvertTo-ObjectConfig $abilitySections
+    # 保留 Lua 快照中的选将及学习说明。物编的标量只覆盖第一级，后续等级会继承父技能。
+    foreach ($skillRawcode in $heroSkillIds.Keys) {
+        $skill = $abilitySections[$skillRawcode]
+        $levels = [int]$skill['levels']
+        $skill['Tip'] = @('') * $levels
+        $skill['Ubertip'] = @('') * $levels
+        $skill['Researchtip'] = ''
+        $skill['Researchubertip'] = ''
+        # 学习面板的图标独立于施法按钮，使用已注册的同一套技能图。
+        $icon = 'war3mapImage\selectHero\skills\' + $skillRawcode.ToLowerInvariant() + '.blp'
+        $skill['Art'] = $icon
+        $skill['ResearchArt'] = $icon
+    }
     $buffs = ConvertTo-ObjectConfig $buffTable.Sections
     $regions = Read-RegionsFromJass (Join-Path $mapDirectory 'war3map.j')
     $equipmentData.statAbilities = $equipmentStatAbilities.luaData
@@ -2461,7 +2568,7 @@ try {
     )
     $luaDefinitions = @(
         @{ Name = 'units.lua'; Annotations = @('---@class GeneratedUnitConfig', '---@field rawcode string 单位 Rawcode', '---@field _parent string|nil 原始单位模板', '---@field Name string|nil 单位名称', '---@field Ubertip string|nil 单位说明', '---@field heroAbilList string|nil 英雄技能 Rawcode 列表', '---@field cool1 number|nil 基础攻击间隔（秒）', '---@field dmgpt1 number|nil 攻击前摇（秒）；英雄由 unit.xlsx 配置并写入物编', '---@field backsw1 number|nil 攻击后摇（秒）；英雄由 unit.xlsx 配置并写入物编', '---@field initialAttackSpeedPercent integer|nil 英雄初始总攻速百分比；100%=标准，500%=5 倍；改表后须重新生成地图并重新开局', '---@field baseUnitId string|nil PVE 难度变体对应的基础怪物 ID', '---@field modeId integer|nil PVE 模式编号：1 普通，2 困难', '---@field difficultyLevel integer|nil PVE 难度等级 1–10', '---@field tier integer|nil 普通怪与精英的军团阶数（名称后缀“一阶”至“九阶”）', '---@field goldRep integer|nil 该物编变体的最终金币奖励', '---@field expReward integer|nil 该物编变体的最终经验奖励', '---@field poolId string|nil 装备掉落池 ID', '---@field dropLevelMin integer|nil 装备最低掉落等级', '---@field dropLevelMax integer|nil 装备最高掉落等级', '---@field dropChancePercent integer|nil 装备掉落概率；0 表示不掉落', '---@field maxDrops integer|nil 最大掉落数'); Data = $units },
-        @{ Name = 'abilities.lua'; Annotations = @('---@class GeneratedAbilityConfig', '---@field rawcode string 技能 Rawcode', '---@field _parent string|nil 原始技能模板', '---@field Name string|nil 技能名称', '---@field Ubertip string|nil 技能说明', '---@field Cool integer|integer[]|nil 冷却时间', '---@field Rng integer|integer[]|nil 施法距离', '---@field Area integer|integer[]|nil 影响范围'); Data = $abilities },
+        @{ Name = 'abilities.lua'; Annotations = @('---@class GeneratedAbilityConfig', '---@field rawcode string 技能 Rawcode', '---@field _parent string|nil 原始技能模板', '---@field Name string|nil 技能名称', '---@field Ubertip string|nil 原生技能说明（玩家技能显式为空，防止继承父级描述）', '---@field SelectUbertip string|string[]|nil 选将与自定义 Tooltip 说明', '---@field Cool integer|integer[]|nil 冷却时间', '---@field Rng integer|integer[]|nil 施法距离', '---@field Area integer|integer[]|nil 影响范围'); Data = $abilities },
         @{ Name = 'items.lua'; Annotations = @('---@class GeneratedItemConfig', '---@field rawcode string 道具 Rawcode', '---@field _parent string|nil 原始道具模板', '---@field Name string|nil 道具名称', '---@field Ubertip string|nil 道具说明'); Data = $items },
         @{ Name = 'buffs.lua'; Annotations = @('---@class GeneratedBuffConfig', '---@field rawcode string Buff Rawcode', '---@field _parent string|nil 原始 Buff 模板', '---@field Bufftip string|nil Buff 名称', '---@field Buffubertip string|nil Buff 说明'); Data = $buffs },
         @{ Name = 'regions.lua'; Annotations = @('---@class GeneratedRegionConfig', '---@field name string 区域名称', '---@field minX number 左边界', '---@field minY number 下边界', '---@field maxX number 右边界', '---@field maxY number 上边界'); Data = $regions },
@@ -2489,6 +2596,10 @@ try {
             '---@field baseHealthMax integer 基础生命最大值',
             '---@field baseArmorMin integer 基础护甲最小值',
             '---@field baseArmorMax integer 基础护甲最大值',
+            '---@field moveSpeed integer 固定移速',
+            '---@field attackSpeedPercent integer 攻速百分比',
+            '---@field primaryBonus integer 持有者主属性',
+            '---@field skillDamagePercent integer 技能增伤百分比',
             '---@field basicAttackBonusPercent integer 普攻加成百分比，缺省为 0',
             '---@field healthAmplificationPercent integer 生命增幅百分比，缺省为 0',
             '---@class EquipmentAutoSkillConfig',

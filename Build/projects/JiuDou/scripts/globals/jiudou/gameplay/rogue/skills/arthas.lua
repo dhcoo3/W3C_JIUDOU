@@ -6,6 +6,7 @@ local config = JiuDou.module("gameplay.rogue.config")
 local state_store = JiuDou.module("gameplay.rogue.state")
 local skill_damage = JiuDou.module("gameplay.combat.skill_damage")
 local damage_service = JiuDou.module("gameplay.combat.damage")
+local evolution = JiuDou.module("gameplay.evolution.main")
 local recovery = JiuDou.module("gameplay.combat.recovery")
 local effect = JiuDou.module("platform.effect")
 local animation_timing = JiuDou.module("gameplay.rogue.animation_timing")
@@ -24,8 +25,8 @@ local ghoul_owners = {}
 local active_tornadoes = {}
 local active_frost_bolts = {}
 local transient_effects = {}
+local orb_timers = {}
 local spell_trigger = nil
-local attack_trigger = nil
 local death_trigger = nil
 local update_timer = nil
 local elapsed_ticks = 0
@@ -109,12 +110,12 @@ local function final_skill_damage_hundredth(hero, attribute, multiplier_hundredt
     )
 end
 
-local function damage(hero, target, amount, damage_type)
+local function damage(hero, target, amount, damage_type, origin)
     if amount <= 0 or not is_alive(target) or type(jass.IsUnitEnemy) ~= "function"
         or not jass.IsUnitEnemy(target, jass.GetOwningPlayer(hero)) then
         return false
     end
-    return damage_service.deal(hero, target, amount, damage_type or jass.DAMAGE_TYPE_MAGIC)
+    return damage_service.deal(hero, target, amount, damage_type or jass.DAMAGE_TYPE_MAGIC, origin)
 end
 
 local function add_effect_at(path, x, y, scale)
@@ -253,7 +254,7 @@ local function update_counter_frame(hero, stacks, max_stacks)
     local widget = ensure_counter_frame(hero)
     if widget == nil then return end
     if stacks > 0 then
-        widget:set_text(string.format("|cffffd45e%d/%d|r", stacks, max_stacks))
+        widget:set_text(string.format("|cff83e4e7%d/%d|r", stacks, max_stacks))
         widget:show()
     else
         widget:hide()
@@ -336,6 +337,14 @@ local function terrain_height(x, y)
     return z + 80
 end
 
+local function finish_orb(timer)
+    if not orb_timers[timer] then return end
+    jass.PauseTimer(timer)
+    destroy_effect(orb_timers[timer])
+    orb_timers[timer] = nil
+    jass.DestroyTimer(timer)
+end
+
 local function move_orb_through_targets(hero, targets)
     if #targets == 0 or type(jass.AddSpecialEffect) ~= "function" then return end
     local start_x, start_y = jass.GetUnitX(hero), jass.GetUnitY(hero)
@@ -348,6 +357,7 @@ local function move_orb_through_targets(hero, targets)
     end
 
     local timer = jass.CreateTimer()
+    orb_timers[timer] = orb
     local segment = 1
     local origin_x, origin_y = start_x, start_y
     local target_x, target_y = jass.GetUnitX(targets[1]), jass.GetUnitY(targets[1])
@@ -358,6 +368,7 @@ local function move_orb_through_targets(hero, targets)
     end
     set_position(origin_x, origin_y)
     jass.TimerStart(timer, 0.025, true, function()
+        if not orb_timers[timer] then return end
         progress = progress + 0.025 / duration
         if progress > 1 then progress = 1 end
         local x = origin_x + (target_x - origin_x) * progress
@@ -367,10 +378,7 @@ local function move_orb_through_targets(hero, targets)
         add_effect_at(SOUL_IMPACT_MODEL, target_x, target_y)
         segment = segment + 1
         if segment > #targets then
-            jass.PauseTimer(timer)
-            destroy_effect(orb)
-            if type(jass.DestroyTimer) == "function" then jass.DestroyTimer(timer) end
-            return
+            return finish_orb(timer)
         end
         origin_x, origin_y = target_x, target_y
         target_x, target_y = jass.GetUnitX(targets[segment]), jass.GetUnitY(targets[segment])
@@ -388,7 +396,7 @@ local function cast_q(hero, level)
     local heal_bonus = skill_value(hero, Q_RAWCODE, "self_heal_multiplier_tenth_add")
     if target == hero then
         local amount = recovery.calculate_fixed(hero, base_heal + heal_bonus, common_value(hero, "recovery_percent"))
-        recovery.apply_fixed(hero, amount)
+        recovery.apply_fixed(hero, amount, "skill.A0E1")
         add_effect_at(HEAL_MODEL, jass.GetUnitX(hero), jass.GetUnitY(hero))
         return
     end
@@ -404,7 +412,7 @@ local function cast_q(hero, level)
             amount = math.floor(previous_damage * runtime.bounceDamagePercent / 100)
             previous_damage = amount
         end
-        damage(hero, victim, amount, jass.DAMAGE_TYPE_MAGIC)
+        damage(hero, victim, amount, jass.DAMAGE_TYPE_MAGIC, "skill.A0E1")
     end
     move_orb_through_targets(hero, targets)
 end
@@ -429,8 +437,31 @@ local function runtime_level_value(runtime, key, level)
 end
 
 local function damage_tornado(tornado)
-    for _, target in ipairs(sorted_enemies(tornado.hero, tornado.x, tornado.y, tornado.radius)) do
-        damage(tornado.hero, target, tornado.damageAmount, jass.DAMAGE_TYPE_MAGIC)
+    tornado.pulses = tornado.pulses + 1
+    if tornado.core and tornado.pulses % 3 == 0 then
+        add_effect_at(FROSTMOURNE_HIT_MODEL, tornado.x, tornado.y)
+        for _, unit in ipairs(sorted_enemies(tornado.hero, tornado.x, tornado.y, tornado.radius / 2)) do
+            damage(tornado.hero, unit, tornado.damageAmount * 2, jass.DAMAGE_TYPE_MAGIC, "skill.A0E2.core")
+        end
+    end
+    local enemies = sorted_enemies(tornado.hero, tornado.x, tornado.y, tornado.radius)
+    if tornado.chain and #enemies > 0 then
+        -- 只在主龙卷首次命中时起链，副龙卷与冰爆伤害都不会再次起链。
+        tornado.chain = false
+        local radius = config.get_skill_runtime("H0E0", E_RAWCODE).procRadius
+        local chain = select_bounces(tornado.hero, enemies[1], evolution.ICE_BURSTS - 1, tornado.radius)
+        for _, anchor in ipairs(chain) do
+            if is_alive(anchor) then
+                local x, y = jass.GetUnitX(anchor), jass.GetUnitY(anchor)
+                add_effect_at(FROSTMOURNE_HIT_MODEL, x, y)
+                for _, target in ipairs(sorted_enemies(tornado.hero, x, y, radius)) do
+                    damage(tornado.hero, target, tornado.boltDamageAmount, jass.DAMAGE_TYPE_MAGIC, "skill.A0E2")
+                end
+            end
+        end
+    end
+    for _, target in ipairs(enemies) do
+        damage(tornado.hero, target, tornado.damageAmount, jass.DAMAGE_TYPE_MAGIC, "skill.A0E2")
     end
 end
 
@@ -440,11 +471,13 @@ local function clear_frost_bolt(index)
     table.remove(active_frost_bolts, index)
 end
 
-local function spawn_frost_bolt(tornado, index, total)
+local function spawn_frost_bolt(tornado, index, total, target)
     if total <= 0 then return end
     local angle = tornado.angleOffset + (index - 1) * (2 * math.pi / total)
     local bolt = {
         hero = tornado.hero,
+        target = target,
+        launchAt = now + (target and (index - 1) * 0.10 or 0),
         x = tornado.x,
         y = tornado.y,
         dx = math.cos(angle),
@@ -460,6 +493,11 @@ local function spawn_frost_bolt(tornado, index, total)
     table.insert(active_frost_bolts, bolt)
 end
 
+local function pursue(tornado, count)
+    local target = sorted_enemies(tornado.hero, tornado.x, tornado.y, tornado.boltRange)[1]
+    for bolt = 1, count do spawn_frost_bolt(tornado, bolt, count, target) end
+end
+
 local function clear_tornado(index, scatter)
     local tornado = active_tornadoes[index]
     if tornado == nil then return end
@@ -469,17 +507,22 @@ local function clear_tornado(index, scatter)
         for bolt = 1, tornado.expiryBoltCount do
             spawn_frost_bolt(tornado, bolt, tornado.expiryBoltCount)
         end
+        if tornado.pursuit then pursue(tornado, tornado.pursuit) end
     end
 end
 
 local function spawn_tornado(hero, runtime, level, x, y, index, expiry_bolt_count)
     local duration = math.max(1, math.floor(tonumber(runtime.durationHundredths) or 0)) / 100
     local interval = math.max(1, math.floor(tonumber(runtime.tickIntervalHundredths) or 0)) / 100
+    duration = duration + skill_value(hero, W_RAWCODE, "storm_time")
     local tornado = {
+        pulses = 0, core = index == 0 and skill_value(hero, W_RAWCODE, "storm_core") > 0,
         hero = hero,
         x = x,
         y = y,
-        radius = math.max(0, math.floor(tonumber(runtime.area) or 0)),
+        radius = math.max(0, math.floor(tonumber(runtime.area) or 0)) + evolution.area_bonus(hero, W_RAWCODE) + skill_value(hero, W_RAWCODE, "storm_width"),
+        pursuit = index == 0 and evolution.branch(hero) == 2 and (evolution.ICE_ARROWS + skill_value(hero, W_RAWCODE, "bolt_count")),
+        chain = index == 0 and evolution.awakened(hero),
         damageAmount = final_skill_damage_hundredth(
             hero,
             runtime.damageAttribute,
@@ -501,6 +544,13 @@ local function spawn_tornado(hero, runtime, level, x, y, index, expiry_bolt_coun
         angleOffset = index * math.pi / 7,
         visual = create_persistent_effect(TORNADO_MODEL, x, y),
     }
+    tornado.damageAmount = math.floor(tornado.damageAmount * (100 + skill_value(hero, W_RAWCODE, "storm_power")) / 100)
+    tornado.boltRange = tornado.boltRange + skill_value(hero, W_RAWCODE, "bolt_range")
+    tornado.boltDamageAmount = math.floor(tornado.boltDamageAmount * (100 + skill_value(hero, W_RAWCODE, "bolt_power")) / 100)
+    if tornado.pursuit and skill_value(hero, W_RAWCODE, "bolt_open") > 0 then pursue(tornado, evolution.ICE_ARROWS) end
+    if tornado.visual and effect.is_available() and tornado.radius > runtime.area and runtime.area > 0 then
+        effect.set_size(tornado.visual, tornado.radius / runtime.area)
+    end
     table.insert(active_tornadoes, tornado)
     -- 首跳在施法时立即结算，之后严格按 0.5 秒间隔结算。
     damage_tornado(tornado)
@@ -533,12 +583,13 @@ end
 local function update_frost_tornadoes()
     for index = #active_tornadoes, 1, -1 do
         local tornado = active_tornadoes[index]
-        while tornado.ticksRemaining > 0 and now + 0.0001 >= tornado.nextTickAt do
+        while is_alive(tornado.hero) and tornado.ticksRemaining > 0 and now + 0.0001 >= tornado.nextTickAt do
             damage_tornado(tornado)
             tornado.ticksRemaining = tornado.ticksRemaining - 1
             tornado.nextTickAt = tornado.nextTickAt + tornado.tickInterval
         end
-        if now + 0.0001 >= tornado.expiresAt then clear_tornado(index, true) end
+        if not is_alive(tornado.hero) then clear_tornado(index, false)
+        elseif now + 0.0001 >= tornado.expiresAt then clear_tornado(index, true) end
     end
 end
 
@@ -546,7 +597,15 @@ local function update_frost_bolts()
     for index = #active_frost_bolts, 1, -1 do
         local bolt = active_frost_bolts[index]
         local step = math.min(bolt.speed * TICK_SECONDS, bolt.range - bolt.travelled)
-        if step > 0 then
+        if not is_alive(bolt.hero) then
+            bolt.travelled = bolt.range
+        elseif now >= bolt.launchAt and step > 0 then
+            if bolt.target and is_alive(bolt.target) then
+                local dx, dy = jass.GetUnitX(bolt.target) - bolt.x, jass.GetUnitY(bolt.target) - bolt.y
+                local distance = math.sqrt(dx * dx + dy * dy)
+                if distance > 0.01 then bolt.dx, bolt.dy = dx / distance, dy / distance end
+                if distance <= bolt.collisionRadius + step then bolt.target = nil end
+            end
             bolt.x = bolt.x + bolt.dx * step
             bolt.y = bolt.y + bolt.dy * step
             bolt.travelled = bolt.travelled + step
@@ -557,7 +616,7 @@ local function update_frost_bolts()
                 local target_id = handle_id(target)
                 if not bolt.hitTargets[target_id] then
                     bolt.hitTargets[target_id] = true
-                    damage(bolt.hero, target, bolt.damageAmount, jass.DAMAGE_TYPE_MAGIC)
+                    damage(bolt.hero, target, bolt.damageAmount, jass.DAMAGE_TYPE_MAGIC, "skill.A0E2")
                 end
             end
         end
@@ -631,20 +690,20 @@ local function apply_frostmourne_attack(hero, target)
 
     local function settle_proc()
         if is_alive(target) then
-            damage(hero, target, amount, jass.DAMAGE_TYPE_MAGIC)
+            damage(hero, target, amount, jass.DAMAGE_TYPE_MAGIC, "skill.A0E3")
             add_effect_at(FROSTMOURNE_HIT_MODEL, jass.GetUnitX(target), jass.GetUnitY(target), visual_scale)
         end
 
         for _, victim in ipairs(splash_targets) do
             if is_alive(victim) then
-                damage(hero, victim, amount, jass.DAMAGE_TYPE_MAGIC)
+                damage(hero, victim, amount, jass.DAMAGE_TYPE_MAGIC, "skill.A0E3")
                 add_effect_at(SOUL_IMPACT_MODEL, jass.GetUnitX(victim), jass.GetUnitY(victim), visual_scale)
             end
         end
 
         local heal_multiplier = skill_value(hero, E_RAWCODE, "proc_heal_multiplier_tenth_add")
         if heal_multiplier > 0 then
-            recovery.apply_fixed(hero, recovery.calculate_fixed(hero, heal_multiplier, 0))
+            recovery.apply_fixed(hero, recovery.calculate_fixed(hero, heal_multiplier, 0), "skill.A0E3")
             add_effect_at(HEAL_MODEL, jass.GetUnitX(hero), jass.GetUnitY(hero))
         end
     end
@@ -728,6 +787,7 @@ local function remove_ghoul(hero, ghoul, remove_unit)
     local state = hero_states[hero]
     if state == nil or state.ghouls[ghoul] == nil then return end
     state.ghouls[ghoul] = nil
+    damage_service.unregister_attack_source(ghoul)
     ghoul_owners[ghoul] = nil
     if remove_unit and type(jass.RemoveUnit) == "function" then jass.RemoveUnit(ghoul) end
     if state.summonActive and count_living_ghouls(state) <= 0 then
@@ -838,7 +898,7 @@ local function sacrifice_nearest_ghoul(hero)
     local ghoul_x, ghoul_y = jass.GetUnitX(nearest), jass.GetUnitY(nearest)
     add_effect_at(SACRIFICE_MODEL, ghoul_x, ghoul_y)
     remove_ghoul(hero, nearest, true)
-    recovery.apply_fixed(hero, heal)
+    recovery.apply_fixed(hero, heal, "skill.R0E4")
     local after = type(jass.GetUnitState) == "function" and jass.GetUnitState(hero, jass.UNIT_STATE_LIFE) or before
     state.healedThisSummon = state.healedThisSummon + math.max(0, math.floor(after - before))
     add_effect_at(HEAL_MODEL, hero_x, hero_y)
@@ -860,7 +920,7 @@ local function on_ghoul_attack(ghoul, target)
         runtime.summonDamageAttribute,
         runtime.summonDamageMultiplierHundredth
     )
-    damage(hero, target, amount, jass.DAMAGE_TYPE_NORMAL)
+    damage(hero, target, amount, jass.DAMAGE_TYPE_NORMAL, "skill.A0E4")
 end
 
 local function on_attack(attacker, target)
@@ -895,17 +955,14 @@ end
 
 local function register_events()
     spell_trigger = jass.CreateTrigger()
-    attack_trigger = jass.CreateTrigger()
     death_trigger = jass.CreateTrigger()
     if runtime_scope ~= nil then
         resource_api.trigger(runtime_scope, spell_trigger)
-        resource_api.trigger(runtime_scope, attack_trigger)
         resource_api.trigger(runtime_scope, death_trigger)
     end
     for player_id = 0, 15 do
         local player = jass.Player(player_id)
         jass.TriggerRegisterPlayerUnitEvent(spell_trigger, player, jass.EVENT_PLAYER_UNIT_SPELL_EFFECT, nil)
-        jass.TriggerRegisterPlayerUnitEvent(attack_trigger, player, jass.EVENT_PLAYER_UNIT_ATTACKED, nil)
         jass.TriggerRegisterPlayerUnitEvent(death_trigger, player, jass.EVENT_PLAYER_UNIT_DEATH, nil)
     end
     jass.TriggerAddAction(spell_trigger, function()
@@ -930,12 +987,11 @@ local function register_events()
             sacrifice_nearest_ghoul(hero)
         end
     end)
-    jass.TriggerAddAction(attack_trigger, function()
-        local attacker = type(jass.GetAttacker) == "function" and jass.GetAttacker() or nil
-        local target = type(jass.GetAttackedUnitBJ) == "function" and jass.GetAttackedUnitBJ()
-            or (type(jass.GetTriggerUnit) == "function" and jass.GetTriggerUnit() or nil)
-        if attacker ~= nil and target ~= nil then on_attack(attacker, target) end
+    local bus = JiuDou.core.events
+    local hit = bus.on("combat.basic_hit", function(report)
+        on_attack(report.source, report.target)
     end)
+    if runtime_scope then runtime_scope:own(function() bus.off(hit) end) end
     jass.TriggerAddAction(death_trigger, function()
         local dying = type(jass.GetDyingUnit) == "function" and jass.GetDyingUnit() or jass.GetTriggerUnit()
         if dying ~= nil then on_death(dying) end
@@ -947,8 +1003,21 @@ function module.start(hero_results)
     runtime_scope = lifecycle and lifecycle.acquire("rogue.skills.arthas", function()
         clear_w_effects()
         clear_transient_effects()
+        for timer in pairs(orb_timers) do finish_orb(timer) end
+        local summons = {}
+        for ghoul in pairs(ghoul_owners) do summons[#summons + 1] = ghoul end
+        table.sort(summons, function(a, b) return handle_id(a) < handle_id(b) end)
+        for _, ghoul in ipairs(summons) do
+            damage_service.unregister_attack_source(ghoul)
+            jass.RemoveUnit(ghoul)
+        end
+        for hero, state in pairs(hero_states) do
+            if state.stacks > 0 then clear_stacks(hero, state) end
+        end
         active_tornadoes, active_frost_bolts = {}, {}
-        started, spell_trigger, attack_trigger, death_trigger, update_timer = false, nil, nil, nil, nil
+        heroes, hero_states, ghoul_owners = {}, {}, {}
+        elapsed_ticks, now = 0, 0
+        started, spell_trigger, death_trigger, update_timer = false, nil, nil, nil
     end) or nil
     started = true
     Q_ID, W_ID, E_ID, R_ID = rawcode_to_integer(Q_RAWCODE), rawcode_to_integer(W_RAWCODE),
@@ -971,6 +1040,15 @@ function module.stop()
     clear_w_effects()
     clear_transient_effects()
     return lifecycle ~= nil and lifecycle.release("rogue.skills.arthas") or false
+end
+
+-- R 槽切换技能时，原生按钮可能丢失冷却。只读实际施法校验使用的时间。
+function module.remaining_cooldown(hero, ability)
+    local state = hero_states[hero]
+    if not state then return 0 end
+    if ability == R_ID then return math.max(0, state.nextSummonAt - now) end
+    if ability == SACRIFICE_ID then return math.max(0, state.nextSacrificeAt - now) end
+    return 0
 end
 
 function module.get_state(hero)

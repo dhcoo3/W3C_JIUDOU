@@ -28,7 +28,7 @@ function module.show()
     if type(jass.CreateTimer) == "function"
         and type(jass.TimerStart) == "function" then
         hide_timer = jass.CreateTimer()
-        jass.TimerStart(hide_timer, 3.5, false, hide)
+        jass.TimerStart(hide_timer, 1.8, false, hide)
     end
     return true
 end

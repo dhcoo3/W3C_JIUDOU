@@ -72,8 +72,9 @@ local function handle_request(parts, sender_id)
     local source = normalize_source(parts[5])
     local first_uid = tonumber(parts[6])
     local second_uid = tonumber(parts[7])
-    if request_id == nil or player_id == nil or source == nil or first_uid == nil or second_uid == nil
-        or player_id < 0 or player_id > 15 or sender_id ~= nil and sender_id ~= player_id then
+    if not request_id or request_id < 1 or request_id % 1 ~= 0 or request_id > 2147483647
+        or player_id == nil or source == nil or first_uid == nil or second_uid == nil
+        or player_id < 0 or player_id > 15 or sender_id ~= player_id then
         return
     end
     local request_key = tostring(player_id) .. ":" .. tostring(request_id)
@@ -112,7 +113,9 @@ local function handle_result(parts)
     local second_uid = tonumber(parts[7])
     local uid = tonumber(parts[8])
     local level = tonumber(parts[11])
-    if request_id == nil or player_id == nil or source == nil or first_uid == nil or second_uid == nil or uid == nil or level == nil then
+    if not request_id or request_id < 1 or request_id % 1 ~= 0 or player_id == nil or source == nil
+        or not first_uid or not second_uid or not uid or uid < 1 or uid % 1 ~= 0
+        or not instance.matches_template(parts[9], parts[10], level) then
         return
     end
     local result_key = tostring(player_id) .. ":" .. tostring(request_id)
@@ -162,6 +165,9 @@ local function handle_result(parts)
     if on_changed ~= nil and source == MERGE_SOURCE_HERO then
         local hero = instance.get_hero_by_player(player_id)
         on_changed(hero, result, "merge")
+    elseif jass.DisplayTimedTextToPlayer then
+        local row = JiuDou.config.equipment.templates[result.templateId]
+        jass.DisplayTimedTextToPlayer(jass.Player(player_id), 0, 0, 3, "信使合成 " .. result.level .. "级 " .. row.name)
     end
 end
 
@@ -172,7 +178,7 @@ function module.handle_sync(parts, sender_id)
     if parts[1] == "MERGE_REQUEST" and parts[2] == "3" then
         handle_request(parts, sender_id)
     elseif parts[1] == "MERGE_RESULT" and parts[2] == "4" then
-        if sender_id == nil or sender_id == 0 then
+        if sender_id == 0 then
             handle_result(parts)
         end
     end
@@ -245,7 +251,8 @@ end
 function module.start(heroes, sync_adapter, allow, changed, failure)
     runtime_scope = lifecycle and lifecycle.acquire("equipment.merge", function()
         key_trigger, sync_module = nil, nil
-        hero_by_player, local_hero = {}, nil
+        processed_requests, processed_results = {}, {}
+        on_changed, on_failure = nil, nil
     end) or nil
     sync_module = sync_adapter
     enabled = allow ~= false

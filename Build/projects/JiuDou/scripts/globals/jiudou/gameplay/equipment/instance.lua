@@ -10,7 +10,10 @@ local module = {}
 ---@field rawcode string 基础物品 Rawcode
 ---@field templateId string 装备模板 ID
 ---@field level integer 装备等级
----@field stats table<string, number> 最终属性，包含固定值和百分比属性
+---@field stats table<string, number> 强化前属性，包含固定值和百分比属性
+---@field forgeRank integer 强化次数
+---@field reforges integer 付费重铸次数
+---@field artifact boolean 神器标志
 ---@field autoSkillId string|nil 自动技能 ID
 ---@field passiveSkillIds string[] 普通被动 ID
 ---@field comboSetId string|nil 套装 ID
@@ -44,13 +47,15 @@ local selection_trigger = nil
 local deselection_trigger = nil
 
 local function get_item_in_slot(hero, slot)
+    local handle
     if type(jass.UnitItemInSlot) == "function" then
-        return jass.UnitItemInSlot(hero, slot)
+        handle = jass.UnitItemInSlot(hero, slot)
+    elseif type(jass.GetUnitItemInSlot) == "function" then
+        handle = jass.GetUnitItemInSlot(hero, slot)
     end
-    if type(jass.GetUnitItemInSlot) == "function" then
-        return jass.GetUnitItemInSlot(hero, slot)
-    end
-    return nil
+    -- 1.27 运行时空槽可能返回整数 0，Lua 会将它视为真值。
+    if handle == 0 then return nil end
+    return handle
 end
 
 local function copy_array(values)
@@ -115,6 +120,23 @@ local function register_selection_tracking()
     return true
 end
 
+--- 同步协议用减号表示空词条，统一在进入实例时还原为空值。
+local function optional_id(value)
+    if value == nil or value == "-" or value == "" then return nil end
+    return tostring(value)
+end
+
+--- 协议中的物品、模板、等级必须指向同一件装备。
+---@param rawcode string 物品代码
+---@param template_id string 装备模板
+---@param level integer 装备等级
+---@return boolean
+function module.matches_template(rawcode, template_id, level)
+    local item = JiuDou.config.items[rawcode]
+    return item ~= nil and item.isEquipment == 1 and item.equipLevel == level
+        and item.equipmentTemplateId == template_id
+end
+
 --- 初始化一个装备实例，不绑定到物品句柄。
 ---@param data table 同步或生成后的装备数据
 ---@return EquipmentInstance instance 装备实例
@@ -125,6 +147,7 @@ function module.create(data)
         rawcode = tostring(data.rawcode),
         templateId = tostring(data.templateId or ""),
         level = math.floor(tonumber(data.level) or 1),
+        forgeRank = 0, reforges = 0, artifact = false,
         stats = {
             attack = math.floor(tonumber(data.stats and data.stats.attack or data.attack) or 0),
             health = math.floor(tonumber(data.stats and data.stats.health or data.health) or 0),
@@ -136,12 +159,50 @@ function module.create(data)
                 data.stats and data.stats.healthAmplificationPercent or data.healthAmplificationPercent
             ) or 0),
         },
-        autoSkillId = data.autoSkillId ~= nil and tostring(data.autoSkillId) or nil,
+        autoSkillId = optional_id(data.autoSkillId),
         passiveSkillIds = copy_array(data.passiveSkillIds),
-        comboSetId = data.comboSetId ~= nil and tostring(data.comboSetId) or nil,
-        comboPieceId = data.comboPieceId ~= nil and tostring(data.comboPieceId) or nil,
+        comboSetId = optional_id(data.comboSetId),
+        comboPieceId = optional_id(data.comboPieceId),
     }
     return instance
+end
+
+--- 已投入金币的装备不进入合成池，避免快捷键、地面合成消耗它。
+function module.is_protected(eq)
+    return eq.artifact or (eq.forgeRank or 0) > 0 or (eq.reforges or 0) > 0
+end
+
+local artifact_bonuses = {
+    WEAPON = {key = "basicAttackBonusPercent", amount = 20, label = "普攻"},
+    ARMOR = {key = "healthAmplificationPercent", amount = 10, label = "生命增幅"},
+    BOOTS = {key = "attackSpeedPercent", amount = 15, label = "攻速"},
+    ACCESSORY = {key = "skillDamagePercent", amount = 15, label = "技能伤害"},
+}
+
+function module.artifact_bonus(eq)
+    return artifact_bonuses[string.match(eq.templateId or "", "^([A-Z]+)_")]
+end
+
+--- 固定属性只依赖同步模板 ID，换手、重铸、赐福后仍按同一模板结算。
+--- 强化倍率只影响攻击、生命和护甲。
+function module.effective_stats(eq)
+    local base = eq.stats
+    local rank = eq.forgeRank or 0
+    local cfg = JiuDou.config.equipment
+    local template = cfg and cfg.templates and cfg.templates[eq.templateId] or {}
+    local function boost(x) return x + math.ceil(x * rank * 15 / 100) end
+    local values = {
+        attack = boost(base.attack), health = boost(base.health), armor = boost(base.armor),
+        basicAttackBonusPercent = base.basicAttackBonusPercent or 0,
+        healthAmplificationPercent = base.healthAmplificationPercent or 0,
+        moveSpeed = template.moveSpeed or 0,
+        attackSpeedPercent = template.attackSpeedPercent or 0,
+        primaryBonus = template.primaryBonus or 0,
+        skillDamagePercent = template.skillDamagePercent or 0,
+    }
+    local bonus = eq.artifact and module.artifact_bonus(eq)
+    if bonus then values[bonus.key] = values[bonus.key] + bonus.amount end
+    return values
 end
 
 --- 注册玩家英雄。
@@ -263,6 +324,11 @@ function module.bind_item(item_handle, instance)
     if item_handle == nil or instance == nil then
         return
     end
+    -- 物编 drop=1 会在英雄复活前把装备抛到地面。只关闭死亡掉落，
+    -- 保留主动丢弃、信使转移、合成和怪物掉落的原生行为。
+    if type(jass.SetItemDropOnDeath) == "function" then
+        jass.SetItemDropOnDeath(item_handle, false)
+    end
     instance.item = item_handle
     by_item[item_handle] = instance
     if instance.uid > 0 then
@@ -351,6 +417,17 @@ end
 ---@return table<integer, EquipmentInstance> all 当前所有实例
 function module.get_all()
     return by_uid
+end
+
+--- 局内物品映射只在本局有效。选择监听属于代理背包，必须与背包一起释放。
+function module.reset()
+    if type(jass.DestroyTrigger) == "function" then
+        if selection_trigger then jass.DestroyTrigger(selection_trigger) end
+        if deselection_trigger then jass.DestroyTrigger(deselection_trigger) end
+    end
+    selection_trigger, deselection_trigger = nil, nil
+    by_item, by_uid, by_hero, hero_by_player = {}, {}, {}, {}
+    proxy_by_unit, proxy_by_player, selected_proxy_by_player = {}, {}, {}
 end
 
 JiuDou.publish("gameplay.equipment.instance", module)

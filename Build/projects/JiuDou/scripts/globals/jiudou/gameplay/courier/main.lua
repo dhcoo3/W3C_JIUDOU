@@ -94,7 +94,7 @@ local function is_authority()
 end
 
 local function is_trusted_sender(sender_id)
-    return sender_id == nil or sender_id == 0 or local_fallback and sender_id == get_local_player_id()
+    return sender_id == 0 or local_fallback and sender_id == get_local_player_id()
 end
 
 local function is_courier(unit_handle)
@@ -102,7 +102,7 @@ local function is_courier(unit_handle)
 end
 
 local function is_mergeable_equipment(equipment)
-    if equipment == nil or equipment.item == nil then
+    if equipment == nil or equipment.item == nil or equipment_instance.is_protected(equipment) then
         return false
     end
     if equipment.level == nil or equipment.level < 1 or equipment.level >= FUSION_MAX_LEVEL then
@@ -317,24 +317,39 @@ local function is_held_by_registered_unit(item_handle)
     return false
 end
 
+--- 材料分片和产出必须完整匹配。逐级核对二合一，缺片、重复材料和跳级均整批取消。
+local function valid_batch(batch)
+    if not courier_by_player[batch.playerId] or not jass.RemoveItem then return false end
+    local materials, outputs, seen = {}, {}, {}
+    for _, uid in ipairs(batch.materialUids) do
+        local equipment = equipment_instance.get_by_uid(uid)
+        if seen[uid] or not is_mergeable_equipment(equipment) or is_held_by_registered_unit(equipment.item)
+            or jass.GetItemTypeId(equipment.item) ~= rawcode_to_id(equipment.rawcode) then return false end
+        seen[uid] = true
+        materials[equipment.level] = (materials[equipment.level] or 0) + 1
+    end
+    for index, output in ipairs(batch.outputs) do
+        if index ~= output.index or output.level < 2 or output.level > FUSION_MAX_LEVEL
+            or output.uid <= 0 or output.uid % 1 ~= 0 or equipment_instance.get_by_uid(output.uid)
+            or not equipment_instance.matches_template(output.rawcode, output.templateId, output.level) then return false end
+        outputs[output.level] = (outputs[output.level] or 0) + 1
+    end
+    local generated = 0
+    for level = 1, FUSION_MAX_LEVEL do
+        local retained = outputs[level] or 0
+        local consumed = (materials[level] or 0) + generated - retained
+        if retained > generated or consumed % 2 ~= 0 then return false end
+        generated = consumed / 2
+    end
+    return generated == 0
+end
+
 local function remove_materials(material_uids)
     for _, uid in ipairs(material_uids) do
-        local equipment = equipment_instance.get_by_uid(uid)
-        if equipment == nil or equipment.item == nil or is_held_by_registered_unit(equipment.item) then
-            return false
-        end
+        local item_handle = equipment_instance.get_by_uid(uid).item
+        equipment_instance.unbind_item(item_handle)
+        jass.RemoveItem(item_handle)
     end
-    for _, uid in ipairs(material_uids) do
-        local equipment = equipment_instance.get_by_uid(uid)
-        local item_handle = equipment and equipment.item or nil
-        if item_handle ~= nil then
-            equipment_instance.unbind_item(item_handle)
-            if type(jass.RemoveItem) == "function" then
-                jass.RemoveItem(item_handle)
-            end
-        end
-    end
-    return true
 end
 
 local function create_output(output)
@@ -361,7 +376,7 @@ local function create_output(output)
         comboPieceId = output.comboPieceId,
     })
     equipment_instance.bind_item(item_handle, equipment)
-    return true
+    return item_handle
 end
 
 local function apply_fusion_batch(batch_id)
@@ -369,27 +384,37 @@ local function apply_fusion_batch(batch_id)
         return
     end
     local batch = pending_batches[batch_id]
-    if batch == nil or batch.expectedOutputCount <= 0 or #batch.materialUids <= 0
+    if not batch then return end
+    -- 成功和失败都终结本批，防止旧回声在玩家把材料重新丢下后意外重试。
+    processed_batches[batch_id] = true
+    pending_batches[batch_id] = nil
+    if batch.expectedOutputCount <= 0 or #batch.materialUids <= 0
         or #batch.outputs ~= batch.expectedOutputCount then
         print("飞行信使合成结果不完整：batch=" .. tostring(batch_id))
-        pending_batches[batch_id] = nil
         return
     end
     table.sort(batch.outputs, function(left, right)
         return left.index < right.index
     end)
-    if not remove_materials(batch.materialUids) then
+    if not valid_batch(batch) then
         print("飞行信使合成取消：地面材料状态不一致，batch=" .. tostring(batch_id))
-        pending_batches[batch_id] = nil
         return
     end
+    -- 先暂存全部产出。任意一次创建失败只撤销本批新物品，原有材料保持原句柄及原位置。
+    local staged = {}
     for _, output in ipairs(batch.outputs) do
-        if not create_output(output) then
-            print("飞行信使合成结果创建失败：uid=" .. tostring(output.uid))
+        local item = create_output(output)
+        if not item then
+            for _, created in ipairs(staged) do
+                equipment_instance.unbind_item(created)
+                jass.RemoveItem(created)
+            end
+            print("飞行信使合成已回滚，结果创建失败：uid=" .. tostring(output.uid))
+            return
         end
+        staged[#staged + 1] = item
     end
-    processed_batches[batch_id] = true
-    pending_batches[batch_id] = nil
+    remove_materials(batch.materialUids)
 end
 
 local function handle_sync_begin(parts, sender_id)

@@ -7,18 +7,17 @@ local VIEW_KIT = "jiudou_rogue_reward"
 local CARD_COUNT = 3
 local view = nil
 
-local TEXT_GOLD = "F3E4BE"
-local TEXT_CYAN = "4BE5F5"
-local TEXT_MUTED = "B8C2BC"
-local TEXT_DISABLED = "7E8982"
-local TEXT_WARNING = "F09A45"
+local combat = UIKit("jiudou_combat")
+local palette = combat.colors
+local TEXT_GOLD, TEXT_CYAN = palette.gold, palette.cyan
+local TEXT_MUTED, TEXT_DISABLED, TEXT_WARNING = palette.muted, palette.disabled, palette.warning
 
 local function key(name)
     return VIEW_KIT .. ":" .. name
 end
 
 local function place(control, parent, width, height, offset_x, offset_y)
-    control:size(width, height)
+    control:adaptive(true):size(width, height)
         :relation(UI_ALIGN_CENTER, parent, UI_ALIGN_CENTER, offset_x, offset_y)
     return control
 end
@@ -80,138 +79,60 @@ local function button(name, parent, width, height, offset_x, offset_y, callback,
     return control
 end
 
+-- 右侧选择，不遮英雄、左侧路线与底部指令。收起只改变本机显示，倒计时继续。
 local function create_card(index)
-    local card_offset_y = 0.086 - (index - 1) * 0.118
+    local y = 0.066 - (index - 1) * 0.071
+    local id = "card" .. index .. ":"
+    local parent = view.root
     local card = {
-        normal = backdrop(
-            "card" .. index .. ":normal",
-            view.root,
-            0.590,
-            0.108,
-            0.018,
-            card_offset_y,
-            "card-normal"
-        ),
-        selected = backdrop(
-            "card" .. index .. ":selected",
-            view.root,
-            0.590,
-            0.108,
-            0.018,
-            card_offset_y,
-            "card-selected"
-        ),
-        iconFrame = backdrop(
-            "card" .. index .. ":iconFrame",
-            view.root,
-            0.073,
-            0.073,
-            -0.225,
-            card_offset_y,
-            "icon-frame"
-        ),
-        icon = backdrop(
-            "card" .. index .. ":icon",
-            view.root,
-            0.055,
-            0.055,
-            -0.225,
-            card_offset_y
-        ),
-        type = text(
-            "card" .. index .. ":type",
-            view.root,
-            0.105,
-            0.019,
-            -0.128,
-            card_offset_y + 0.031
-        ),
-        name = text(
-            "card" .. index .. ":name",
-            view.root,
-            0.205,
-            0.027,
-            -0.050,
-            card_offset_y + 0.008
-        ),
-        level = text(
-            "card" .. index .. ":level",
-            view.root,
-            0.120,
-            0.021,
-            0.183,
-            card_offset_y + 0.031
-        ),
-        description = text(
-            "card" .. index .. ":description",
-            view.root,
-            0.420,
-            0.033,
-            0.045,
-            card_offset_y - 0.028
-        ),
+        normal = backdrop(id.."normal", parent, 0.275, 0.065, 0, y, "card-normal"),
+        selected = backdrop(id.."selected", parent, 0.275, 0.065, 0, y, "card-selected"),
+        iconFrame = backdrop(id.."iconFrame", parent, 0.046, 0.046, -0.108, y, "icon-frame"),
+        icon = backdrop(id.."icon", parent, 0.037, 0.037, -0.108, y),
+        name = text(id.."name", parent, 0.092, 0.017, -0.029, y+0.014)
+            :textAlign(TEXT_ALIGN_LEFT):fontSize(11),
+        type = text(id.."type", parent, 0.043, 0.016, 0.044, y+0.014):fontSize(9),
+        level = text(id.."level", parent, 0.058, 0.016, 0.096, y+0.014)
+            :textAlign(TEXT_ALIGN_RIGHT):fontSize(9),
+        description = text(id.."description", parent, 0.200, 0.031, 0.025, y-0.010)
+            :textAlign(TEXT_ALIGN_LEFT):fontSize(10),
     }
-
-    card.button = button(
-        "card" .. index .. ":button",
-        view.root,
-        0.584,
-        0.102,
-        0.018,
-        card_offset_y,
-        function()
-            invoke("onSelected", index)
-        end,
-        VIEW_KIT .. ":card" .. index
-    )
+    card.button = button(id.."button", parent, 0.275, 0.065, 0, y,
+        function() invoke("onSelected", index) end, VIEW_KIT .. ":card" .. index)
     card.selected:show(false)
     return card
 end
 
 local function create_view(callbacks)
-    view = {
-        callbacks = callbacks or {},
-        cards = {},
-    }
-    view.root = backdrop("root", UIGame, 0.760, 0.540, 0.0, 0.0, "panel")
-    view.title = text("title", view.root, 0.300, 0.040, 0.0, 0.218)
-    view.subtitle = text("subtitle", view.root, 0.420, 0.023, 0.0, 0.187)
-    view.heroPortrait = backdrop("hero:portrait", view.root, 0.054, 0.054, -0.295, 0.190)
-    view.heroName = text("hero:name", view.root, 0.155, 0.024, -0.205, 0.205)
-    view.heroLevel = text("hero:level", view.root, 0.270, 0.020, -0.205, 0.179)
-    view.timerBackground = backdrop("timer:background", view.root, 0.084, 0.070, 0.306, 0.202, "timer")
-    view.timerText = text("timer:text", view.root, 0.070, 0.027, 0.306, 0.202)
-    for index = 1, CARD_COUNT do
-        view.cards[index] = create_card(index)
+    view = {callbacks = callbacks or {}, cards = {}}
+    local root = UIBackdrop(key("root"), UIGame)
+        :adaptive(true):texture("panel"):size(0.294, 0.325):relation(UI_ALIGN_RIGHT_TOP, UIGame, UI_ALIGN_RIGHT_TOP, -0.009, -0.061)
+    view.root = root
+    backdrop("hero:frame", root, 0.044, 0.044, -0.115, 0.131, "icon-frame")
+    view.heroPortrait = backdrop("hero:portrait", root, 0.036, 0.036, -0.115, 0.131)
+    view.title = text("title", root, 0.069, 0.019, -0.052, 0.140):fontSize(12):textAlign(TEXT_ALIGN_LEFT)
+    view.subtitle = text("subtitle", root, 0.052, 0.017, 0.014, 0.140):fontSize(9)
+    view.heroName = text("hero:name", root, 0.066, 0.016, -0.054, 0.118):fontSize(9):textAlign(TEXT_ALIGN_LEFT)
+    view.heroLevel = text("hero:level", root, 0.078, 0.016, 0.021, 0.118):fontSize(9):textAlign(TEXT_ALIGN_LEFT)
+    backdrop("timer:background", root, 0.066, 0.023, 0.103, 0.141, "timer")
+    view.timerText = text("timer:text", root, 0.057, 0.018, 0.103, 0.141):fontSize(11)
+    view.minimize = button("minimize", root, 0.054, 0.021, 0.103, 0.117, function()
+        combat:sidebar(root, false)
+        view.pending:show(true)
+    end):texture("UI\\JiuDou\\chip.blp"):fontSize(10):text("收起")
+    view.pending = button("pending", UIGame, 0.145, 0.034, 0.30, 0.218, function()
+        view.pending:show(false)
+        combat:sidebar(root, true)
+    end):texture("button-refresh"):fontSize(10):show(false)
+    for index = 1, CARD_COUNT do view.cards[index] = create_card(index) end
+    local function create_action(name, x, callback)
+        view[name.."Background"] = backdrop(name..":background", root, 0.134, 0.036, x, -0.134, "button-"..name)
+        view[name.."Text"] = text(name..":text", root, 0.120, 0.020, x, -0.134):fontSize(10)
+        view[name.."Button"] = button(name..":button", root, 0.134, 0.036, x, -0.134,
+            function() invoke(callback) end, VIEW_KIT .. ":" .. name)
     end
-    view.refreshBackground = backdrop("refresh:background", view.root, 0.175, 0.052, -0.120, -0.242, "button-refresh")
-    view.refreshText = text("refresh:text", view.root, 0.150, 0.028, -0.120, -0.242)
-    view.refreshButton = button(
-        "refresh:button",
-        view.root,
-        0.175,
-        0.052,
-        -0.120,
-        -0.242,
-        function()
-            invoke("onRefresh")
-        end,
-        VIEW_KIT .. ":refresh"
-    )
-    view.confirmBackground = backdrop("confirm:background", view.root, 0.175, 0.052, 0.120, -0.242, "button-confirm")
-    view.confirmText = text("confirm:text", view.root, 0.150, 0.028, 0.120, -0.242)
-    view.confirmButton = button(
-        "confirm:button",
-        view.root,
-        0.175,
-        0.052,
-        0.120,
-        -0.242,
-        function()
-            invoke("onConfirm")
-        end,
-        VIEW_KIT .. ":confirm"
-    )
+    create_action("refresh", -0.070, "onRefresh")
+    create_action("confirm", 0.070, "onConfirm")
     return view
 end
 
@@ -223,6 +144,7 @@ local function clear_dynamic()
     set_text(view.heroLevel, "", TEXT_MUTED)
     set_text(view.timerText, "", TEXT_CYAN)
     for _, card in ipairs(view.cards) do
+        card.normal:show(true)
         card.selected:show(false)
         card.icon:texture(X_UI_NIL)
         set_text(card.type, "", TEXT_MUTED)
@@ -244,16 +166,24 @@ function ui:show(options)
         create_view(options)
     else
         view.callbacks = options
-        view.root:show(false)
+        combat:sidebar(view.root, false)
     end
     clear_dynamic()
-    view.root:show(true)
+    view.pending:show(false)
+    combat:sidebar(view.root, true)
     return true
+end
+
+-- 给物品栏浮窗留出奖励实际占用的空间，收起时不占位。
+function ui:reward_left()
+    local rect = view and view.root:isShow() and view.root:anchor()
+    if rect then return rect[1] - rect[3] * 0.5 end
 end
 
 function ui:hide()
     if view ~= nil and view.root ~= nil then
-        view.root:show(false)
+        view.pending:show(false)
+        combat:sidebar(view.root, false)
     end
 end
 
@@ -288,11 +218,16 @@ function ui:set_card_name(slot, value)
 end
 
 function ui:set_card_level(slot, value)
-    set_text(view and view.cards[slot] and view.cards[slot].level, value, TEXT_MUTED)
+    set_text(view and view.cards[slot] and view.cards[slot].level, value, TEXT_CYAN)
 end
 
 function ui:set_card_description(slot, value)
-    set_text(view and view.cards[slot] and view.cards[slot].description, value, TEXT_MUTED)
+    local card = view and view.cards[slot]
+    if card then
+        local width = vistring.width(tostring(value or ""), 10)
+        card.description:fontSize(width > 0.38 and 8 or (width > 0.20 and 9 or 10))
+        set_text(card.description, value, palette.body)
+    end
 end
 
 function ui:set_card_icon(slot, path)
@@ -307,12 +242,16 @@ function ui:set_selected(slot)
         return
     end
     for index, card in ipairs(view.cards) do
-        card.selected:show(index == slot)
+        local selected = index == slot
+        card.selected:show(selected)
+        card.normal:show(not selected)
+        set_text(card.name, card.name._kitText, selected and TEXT_CYAN or TEXT_GOLD)
     end
 end
 
 function ui:set_remaining_seconds(value)
     local display = tostring(value or "")
+    if view then view.pending:text("待选强化  |cff" .. TEXT_CYAN .. display .. "|r") end
     local number = tonumber(string.match(display, "^%s*(%d+)"))
     set_text(view and view.timerText, display, number ~= nil and number <= 5 and TEXT_WARNING or TEXT_CYAN)
 end

@@ -5,6 +5,8 @@ local config = JiuDou.module("gameplay.rogue.config")
 local state_store = JiuDou.module("gameplay.rogue.state")
 local skill_damage = JiuDou.module("gameplay.combat.skill_damage")
 local damage_service = JiuDou.module("gameplay.combat.damage")
+local evolution = JiuDou.module("gameplay.evolution.main")
+local field = JiuDou.module("gameplay.adventure.field")
 local events = JiuDou.core and JiuDou.core.events
 
 local module = {}
@@ -19,6 +21,7 @@ local spell_trigger = nil
 local death_trigger = nil
 local mark_timer = nil
 local clock = 0
+local slow_dummies = {}
 
 local Q_RAWCODE, W_RAWCODE, E_RAWCODE, R_RAWCODE = "A0N1", "A0N2", "A0N3", "A0N4"
 local Q_ID, W_ID, E_ID, R_ID = nil, nil, nil, nil
@@ -27,10 +30,12 @@ local Q_VISUAL_DUMMY_ID = nil
 local SUN_BOW_ID = nil
 local Q_TICK_SECONDS = 0.03
 local Q_REPEAT_SECONDS = 0.15
-local BURNING_ARROW_MODEL = "Abilities\\Weapons\\SearingArrow\\SearingArrowMissile.mdl"
-local NORMAL_ARROW_MODEL = "Abilities\\Weapons\\Arrow\\ArrowMissile.mdl"
-local MARK_MODEL = "Abilities\\Spells\\NightElf\\Immolation\\ImmolationTarget.mdl"
-local IMPACT_MODEL = "Abilities\\Spells\\Human\\FlameStrike\\FlameStrike1.mdl"
+local FAN_ANGLE = math.pi / 12
+local HIT_MODEL = "war3mapModel\\jdv_spark.mdx"
+local TURN_MODEL = "war3mapModel\\jdv_return.mdx"
+local NORMAL_ARROW_MODEL = "war3mapModel\\jdv_trace.mdx"
+local MARK_MODEL = "war3mapModel\\jdv_day.mdx"
+local IMPACT_MODEL = "war3mapModel\\jdv_burst.mdx"
 
 local function rawcode_to_integer(rawcode)
     if type(rawcode) ~= "string" or #rawcode ~= 4 then return nil end
@@ -88,9 +93,15 @@ local function play_effect(path, x, y)
 end
 
 local function play_arrow(path, from_x, from_y, to_x, to_y)
-    -- 1.27 没有可安全移动特效的原生接口；两端瞬时特效不保留句柄，避免残留视觉对象。
-    play_effect(path, from_x, from_y)
-    play_effect(path, to_x, to_y)
+    local dx, dy = to_x - from_x, to_y - from_y
+    local length = math.sqrt(dx * dx + dy * dy)
+    local steps = math.min(6, math.ceil(length / 176))
+    local angle = math.deg(math.atan(dy, dx))
+    for i = 1, steps do
+        local fraction = (i - 0.5) / steps
+        field.effect(path, from_x + fraction * dx, from_y + fraction * dy, angle)
+    end
+    play_effect(HIT_MODEL, to_x, to_y)
 end
 
 local function destroy_effect(effect)
@@ -119,10 +130,11 @@ local function sorted_enemies(hero, x, y, radius)
     return result
 end
 
-local function damage_target(hero, target, amount)
+local function damage_target(hero, target, amount, origin)
     if amount > 0 and is_alive(target) and is_enemy(hero, target) then
-        damage_service.deal(hero, target, amount, jass.DAMAGE_TYPE_MAGIC)
+        return damage_service.deal(hero, target, amount, jass.DAMAGE_TYPE_MAGIC, origin)
     end
+    return false
 end
 
 local function state_for(hero)
@@ -147,7 +159,10 @@ end
 local function remove_dummy_later(dummy, seconds)
     if dummy == nil or type(jass.CreateTimer) ~= "function" or type(jass.TimerStart) ~= "function" then return end
     local timer = jass.CreateTimer()
+    slow_dummies[timer] = dummy
     jass.TimerStart(timer, seconds, false, function()
+        if not slow_dummies[timer] then return end
+        slow_dummies[timer] = nil
         if type(jass.RemoveUnit) == "function" then jass.RemoveUnit(dummy) end
         if type(jass.DestroyTimer) == "function" then jass.DestroyTimer(timer) end
     end)
@@ -168,25 +183,56 @@ local function clear_mark(hero, target)
     state.marks[target] = nil
 end
 
-local function explode_mark(hero, target, level)
+function module.mark_bonus(hero)
     local e_runtime = runtime(E_RAWCODE)
-    local bonus_damage, bonus_area = 0, 0
+    local bonus_damage = skill_value(hero, E_RAWCODE, "proc_damage_percent_add")
+    local bonus_area = skill_value(hero, E_RAWCODE, "area_add")
     if has_sun_bow(hero) then
-        bonus_damage = math.floor(tonumber(e_runtime.itemProcDamagePercent) or 0)
-        bonus_area = math.floor(tonumber(e_runtime.itemProcAreaAdd) or 0)
+        bonus_damage = bonus_damage + math.floor(tonumber(e_runtime.itemProcDamagePercent) or 0)
+        bonus_area = bonus_area + math.floor(tonumber(e_runtime.itemProcAreaAdd) or 0)
     end
-    local area = math.max(0, math.floor(tonumber(e_runtime.procArea) or 0)
-        + skill_value(hero, E_RAWCODE, "area_add") + bonus_area)
+    return bonus_damage, math.max(0, math.floor(tonumber(e_runtime.procArea) or 0) + bonus_area)
+end
+
+local function mark_damage(hero, level)
+    local e_runtime = runtime(E_RAWCODE)
+    local bonus_damage, area = module.mark_bonus(hero)
     local amount = calculate_damage(hero, e_runtime.procDamageAttribute,
-        list_value(e_runtime.procDamageMultiplierTenth, level),
-        skill_value(hero, E_RAWCODE, "proc_damage_percent_add") + bonus_damage)
+        list_value(e_runtime.procDamageMultiplierTenth, level), bonus_damage)
+    return amount, area
+end
+
+local function flash(model, x, y, duration)
+    local show = field.hold or field.effect
+    show(model, x, y, duration)
+end
+
+-- 与实际引爆共用公式，换装后重新读取 E 等级和专属弓。
+function module.burst_preview(hero)
+    local level = ability_level(hero, E_ID)
+    if level > 0 then return mark_damage(hero, level) end
+end
+
+local function explode_mark(hero, target, level, cast)
+    local amount, area = mark_damage(hero, level)
     local x, y = jass.GetUnitX(target), jass.GetUnitY(target)
-    play_effect(IMPACT_MODEL, x, y)
-    for _, victim in ipairs(sorted_enemies(hero, x, y, area)) do damage_target(hero, victim, amount) end
+    -- 只限演出，不限实际结算。连发和往返共用一次施法的预算。
+    if not cast then
+        play_effect(IMPACT_MODEL, x, y)
+    elseif cast.bursts < 2 then
+        cast.bursts = cast.bursts + 1
+        if cast.detonate then
+            flash(IMPACT_MODEL, x, y, 0.45)
+            if cast.bursts == 1 then field.effect(field.fx.reward, x, y) end
+        else
+            play_effect(IMPACT_MODEL, x, y)
+        end
+    end
+    for _, victim in ipairs(sorted_enemies(hero, x, y, area)) do damage_target(hero, victim, amount, "skill.A0N3") end
     apply_native_slow(hero, target)
 end
 
-local function add_day_mark(hero, target, cast_hits)
+local function add_day_mark(hero, target, cast_hits, cast)
     local level = ability_level(hero, E_ID)
     if level <= 0 or not is_alive(target) or not is_enemy(hero, target) then return false end
     local id = handle_id(target)
@@ -197,25 +243,34 @@ local function add_day_mark(hero, target, cast_hits)
     local e_runtime = runtime(E_RAWCODE)
     local state = state_for(hero)
     local mark = state.marks[target]
+    if mark and cast and cast.detonate then
+        clear_mark(hero, target)
+        explode_mark(hero, target, level, cast)
+        return true
+    end
     if mark == nil then
         mark = {stacks = 0, effect = nil}
         state.marks[target] = mark
     end
     mark.stacks = math.min(math.max(1, math.floor(tonumber(e_runtime.maxStacks) or 3)), mark.stacks + 1)
     mark.expiresAt = clock + math.max(1, math.floor(tonumber(e_runtime.duration) or 5))
-    if mark.effect == nil and type(jass.AddSpecialEffectTarget) == "function" then
-        mark.effect = jass.AddSpecialEffectTarget(MARK_MODEL, target, "overhead")
-    end
     if mark.stacks >= math.max(1, math.floor(tonumber(e_runtime.maxStacks) or 3)) then
         clear_mark(hero, target)
-        explode_mark(hero, target, level)
+        explode_mark(hero, target, level, cast)
+    elseif type(jass.AddSpecialEffectTarget) == "function" then
+        local model = mark.stacks == 1 and MARK_MODEL or "war3mapModel\\jdv_zenith.mdx"
+        if model ~= mark.model then
+            destroy_effect(mark.effect)
+            mark.effect = jass.AddSpecialEffectTarget(model, target, "overhead")
+            mark.model = model
+        end
     end
     return true
 end
 
 local function damage_area_with_mark(hero, x, y, radius, amount, cast_hits)
     for _, target in ipairs(sorted_enemies(hero, x, y, radius)) do
-        damage_target(hero, target, amount)
+        damage_target(hero, target, amount, "skill.A0N4")
         add_day_mark(hero, target, cast_hits)
     end
 end
@@ -235,6 +290,8 @@ end
 local function cancel_cast(hero, cast)
     if cast == nil or cast.finished then return end
     cast.finished = true
+    destroy_effect(cast.ring)
+    cast.ring = nil
     if cast.timer ~= nil then
         if type(jass.PauseTimer) == "function" then jass.PauseTimer(cast.timer) end
         if type(jass.DestroyTimer) == "function" then jass.DestroyTimer(cast.timer) end
@@ -264,35 +321,99 @@ local function q_facing_degrees(dx, dy)
     return radians * 180 / math.pi
 end
 
-local function q_damage_arrow(arrow)
-    for _, target in ipairs(sorted_enemies(arrow.cast.hero, arrow.x, arrow.y, arrow.cast.damageRadius)) do
+local function style_arrow(arrow)
+    local unit = arrow.dummy
+    if not unit then return end
+    local scale, red, green, blue
+    if arrow.returning then
+        scale, red, green, blue = 1.45, 185, 245, 255
+    elseif arrow.canReturn then
+        scale, red, green, blue = 1.28, 215, 240, 255
+    elseif arrow.wing then
+        scale, red, green, blue = 1.08, 255, 186, 95
+    elseif arrow.cast.detonate and arrow.main then
+        scale, red, green, blue = 1.18, 255, 233, 142
+    else
+        return
+    end
+    if jass.SetUnitScale then jass.SetUnitScale(unit, scale, scale, scale) end
+    if jass.SetUnitVertexColor then jass.SetUnitVertexColor(unit, red, green, blue, 255) end
+end
+
+local function hit_feedback(arrow, target)
+    local cast = arrow.cast
+    if arrow.returning then
+        if cast.returnHit then return end
+        cast.returnHit = true
+        field.effect(TURN_MODEL, jass.GetUnitX(target), jass.GetUnitY(target))
+    elseif (arrow.main or arrow.wing) and not cast.hits[arrow.lane] and not cast.hitUnits[target] then
+        cast.hits[arrow.lane], cast.hitUnits[target] = true, true
+        field.effect(HIT_MODEL, jass.GetUnitX(target), jass.GetUnitY(target))
+    end
+end
+
+-- 逐段扫过完整箭路，避免每帧前进 45 后在伤害半径边缘留下漏判区。
+local function q_damage_arrow(arrow, distance)
+    local cast = arrow.cast
+    local x, y = arrow.x - arrow.dx * distance, arrow.y - arrow.dy * distance
+    local half = distance * 0.5
+    local cx, cy = x + arrow.dx * half, y + arrow.dy * half
+    local radius = cast.damageRadius + (arrow.wing and cast.wingWidth or arrow.returning and cast.returnWidth or 0)
+    local bonus = arrow.wing and cast.wingPower or arrow.returning and cast.returnPower or 0
+    local amount = math.floor(cast.amount * (100 + bonus) / 100)
+    for _, target in ipairs(sorted_enemies(cast.hero, cx, cy, radius + half)) do
+        if cast.finished or not is_alive(cast.hero) then return end
         local target_id = handle_id(target)
-        if not arrow.hitTargets[target_id] then
+        local dx, dy = jass.GetUnitX(target) - x, jass.GetUnitY(target) - y
+        local along = math.min(distance, math.max(0, dx * arrow.dx + dy * arrow.dy))
+        dx, dy = dx - along * arrow.dx, dy - along * arrow.dy
+        if not arrow.hitTargets[target_id] and dx * dx + dy * dy <= radius * radius then
             arrow.hitTargets[target_id] = true
-            damage_target(arrow.cast.hero, target, arrow.cast.amount)
-            add_day_mark(arrow.cast.hero, target, arrow.cast.marked)
+            -- 往返、扇射与连发共享本次施法的日痕判定，不能引爆本轮刚加的标记。
+            -- 已有日痕先引爆，避免低生命目标被直伤击杀后漏掉爆炸。
+            local detonate = cast.detonate and not cast.marked[target_id] and state_for(cast.hero).marks[target] ~= nil
+            if detonate then add_day_mark(cast.hero, target, cast.marked, cast) end
+            -- 烙印随单支主箭保存，连射的另一支箭不能消费它。爆炸不施加觉醒日痕。
+            local brand = arrow.returning and arrow.outbound and arrow.outbound[target_id]
+            local split = arrow.wing and cast.split and not arrow.split
+            local tx, ty = jass.GetUnitX(target), jass.GetUnitY(target)
+            local dealt = damage_target(cast.hero, target, amount, "skill.A0N1")
+            if dealt and not cast.finished and (brand or split) then
+                if split then arrow.split = true end
+                flash(IMPACT_MODEL, tx, ty, 0.30)
+                for _, other in ipairs(sorted_enemies(cast.hero, tx, ty, 230)) do
+                    damage_target(cast.hero, other, math.floor(cast.amount / 2), "skill.A0N1.burst")
+                end
+            end
+            if dealt and not cast.finished and not detonate then
+                hit_feedback(arrow, target)
+                add_day_mark(cast.hero, target, cast.marked, cast)
+            end
         end
     end
 end
 
-local function fire_q_arrow(cast, origin_x, origin_y, dx, dy)
+local function fire_q_arrow(cast, origin_x, origin_y, dx, dy, offset)
     local arrow = {
         cast = cast, x = origin_x, y = origin_y, dx = dx, dy = dy,
         travelled = 0, hitTargets = {}, dummy = nil, timer = nil,
+        canReturn = offset == 0 and cast.returnMain,
+        main = offset == 0, wing = math.abs(offset) == FAN_ANGLE, lane = offset,
     }
     cast.arrows[arrow] = true
     if Q_VISUAL_DUMMY_ID ~= nil and type(jass.CreateUnit) == "function" then
         arrow.dummy = jass.CreateUnit(jass.GetOwningPlayer(cast.hero), Q_VISUAL_DUMMY_ID,
             origin_x, origin_y, q_facing_degrees(dx, dy))
+        style_arrow(arrow)
     end
     if type(jass.CreateTimer) ~= "function" or type(jass.TimerStart) ~= "function" then
-        q_damage_arrow(arrow)
+        q_damage_arrow(arrow, 0)
         return finish_q_arrow(cast, arrow)
     end
     arrow.timer = jass.CreateTimer()
     jass.TimerStart(arrow.timer, Q_TICK_SECONDS, true, function()
         if cast.finished or not is_alive(cast.hero) then return finish_q_arrow(cast, arrow) end
-        local distance = math.min(cast.step, cast.range - arrow.travelled)
+        local distance = math.min(arrow.returning and cast.returnStep or cast.step, cast.range - arrow.travelled)
         arrow.x, arrow.y = arrow.x + arrow.dx * distance, arrow.y + arrow.dy * distance
         arrow.travelled = arrow.travelled + distance
         if arrow.dummy ~= nil then
@@ -305,8 +426,26 @@ local function fire_q_arrow(cast, origin_x, origin_y, dx, dy)
                 if type(jass.SetUnitY) == "function" then jass.SetUnitY(arrow.dummy, arrow.y) end
             end
         end
-        q_damage_arrow(arrow)
-        if arrow.travelled >= cast.range then finish_q_arrow(cast, arrow) end
+        q_damage_arrow(arrow, distance)
+        if cast.finished or arrow.visualFinished then return end
+        if arrow.travelled >= cast.range then
+            if not arrow.canReturn then return finish_q_arrow(cast, arrow) end
+            if not cast.turnShown then
+                flash(TURN_MODEL, arrow.x, arrow.y, 0.30)
+                cast.turnShown = true
+            end
+            if cast.brand then arrow.outbound = arrow.hitTargets end
+            arrow.canReturn, arrow.travelled, arrow.hitTargets = false, 0, {}
+            arrow.returning = true
+            if arrow.dummy and jass.AddSpecialEffectTarget then
+                arrow.effect = jass.AddSpecialEffectTarget("war3mapModel\\jdv_echo.mdx", arrow.dummy, "origin")
+            end
+            style_arrow(arrow)
+            arrow.dx, arrow.dy = -arrow.dx, -arrow.dy
+            if arrow.dummy and jass.SetUnitFacing then
+                jass.SetUnitFacing(arrow.dummy, q_facing_degrees(arrow.dx, arrow.dy))
+            end
+        end
     end)
 end
 
@@ -317,7 +456,7 @@ local function fire_q_round(cast)
         local cosine, sine = math.cos(offset), math.sin(offset)
         fire_q_arrow(cast, origin_x, origin_y,
             cast.baseDx * cosine - cast.baseDy * sine,
-            cast.baseDx * sine + cast.baseDy * cosine)
+            cast.baseDx * sine + cast.baseDy * cosine, offset)
     end
     cast.roundsRemaining = cast.roundsRemaining - 1
     if cast.roundsRemaining <= 0 then
@@ -330,11 +469,20 @@ local function fire_q_round(cast)
     end
 end
 
+function module.q_pattern(hero)
+    local branch = evolution.branch(hero)
+    local count = math.max(0, math.min(3, skill_value(hero, Q_RAWCODE, "projectile_count_add")))
+    local rounds = 1 + math.max(0, skill_value(hero, Q_RAWCODE, "repeat_count_add"))
+    return count, rounds, branch == 1, branch == 2
+end
+
 local function cast_q(hero)
     local q_runtime = runtime(Q_RAWCODE)
     local level = ability_level(hero, Q_ID)
     if level <= 0 then return end
     local start_x, start_y = jass.GetUnitX(hero), jass.GetUnitY(hero)
+    if jass.SetUnitAnimation then jass.SetUnitAnimation(hero, "spell") end
+    play_effect("war3mapModel\\jdv_sunrise.mdx", start_x, start_y)
     local target_x = type(jass.GetSpellTargetX) == "function" and jass.GetSpellTargetX() or start_x
     local target_y = type(jass.GetSpellTargetY) == "function" and jass.GetSpellTargetY() or start_y
     local dx, dy = target_x - start_x, target_y - start_y
@@ -344,20 +492,31 @@ local function cast_q(hero)
         local radians = facing * math.pi / 180
         dx, dy, length = math.cos(radians), math.sin(radians), 1
     end
-    local extra_arrows = math.max(0, math.min(3, skill_value(hero, Q_RAWCODE, "projectile_count_add")))
+    local extra_arrows, rounds, fan, return_main = module.q_pattern(hero)
     local offsets = {0}
     if extra_arrows >= 1 then table.insert(offsets, math.pi / 6) end
     if extra_arrows >= 2 then table.insert(offsets, -math.pi / 6) end
     if extra_arrows >= 3 then table.insert(offsets, math.pi / 3) end
+    if fan then
+        table.insert(offsets, FAN_ANGLE)
+        table.insert(offsets, -FAN_ANGLE)
+    end
     local configured_range = list_value(q_runtime.range, level)
     local range = math.max(1, configured_range > 0 and configured_range or 900)
     local speed = math.max(1, math.floor(tonumber(q_runtime.projectileSpeed) or 1500))
     local cast = {
         hero = hero, baseDx = dx / length, baseDy = dy / length, offsets = offsets,
-        range = range, step = speed * Q_TICK_SECONDS,
-        damageRadius = math.max(0, math.floor(tonumber(q_runtime.damageRadius) or 100)),
+        returnMain = return_main, detonate = evolution.awakened(hero),
+        range = range, step = speed * Q_TICK_SECONDS * (1 + skill_value(hero, Q_RAWCODE, "fan_speed") / 100),
+        returnStep = speed * Q_TICK_SECONDS * (1 + skill_value(hero, Q_RAWCODE, "return_speed") / 100),
+        wingWidth = skill_value(hero, Q_RAWCODE, "wing_width"), wingPower = skill_value(hero, Q_RAWCODE, "wing_power"),
+        returnWidth = skill_value(hero, Q_RAWCODE, "return_width"), returnPower = skill_value(hero, Q_RAWCODE, "return_power"),
+        split = skill_value(hero, Q_RAWCODE, "wing_burst") > 0, brand = skill_value(hero, Q_RAWCODE, "return_brand") > 0,
+        damageRadius = math.max(0, math.floor(tonumber(q_runtime.damageRadius) or 100))
+            + evolution.area_bonus(hero, Q_RAWCODE),
         amount = calculate_damage(hero, q_runtime.damageAttribute, list_value(q_runtime.damageMultiplierTenth, level)),
-        marked = {}, arrows = {}, roundsRemaining = 1 + math.max(0, skill_value(hero, Q_RAWCODE, "repeat_count_add")),
+        marked = {}, arrows = {}, roundsRemaining = rounds,
+        hits = {}, hitUnits = {}, bursts = 0,
     }
     state_for(hero).casts[cast] = true
     fire_q_round(cast)
@@ -387,7 +546,7 @@ local function fire_w_arrow(cast)
     while target ~= nil and bounce <= cast.bounceCount do
         local to_x, to_y = jass.GetUnitX(target), jass.GetUnitY(target)
         play_arrow(NORMAL_ARROW_MODEL, from_x, from_y, to_x, to_y)
-        damage_target(hero, target, cast.amount)
+        damage_target(hero, target, cast.amount, "skill.A0N2")
         add_day_mark(hero, target, cast.marked)
         hit_targets[handle_id(target)] = true
         from_x, from_y = to_x, to_y
@@ -443,6 +602,8 @@ local function cast_r(hero)
             list_value(r_runtime.finalDamageMultiplierTenth, level), skill_value(hero, R_RAWCODE, "final_damage_percent_add")),
     }
     state_for(hero).casts[cast] = true
+    if jass.SetUnitAnimation then jass.SetUnitAnimation(hero, "spell") end
+    if jass.AddSpecialEffect then cast.ring = jass.AddSpecialEffect("war3mapModel\\jdv_orbit.mdx", x, y) end
     local interval = duration / (normal_count + 1)
     cast.timer = jass.CreateTimer()
     jass.TimerStart(cast.timer, interval, true, function()
@@ -451,28 +612,27 @@ local function cast_r(hero)
             local angle = (cast.index - 1) * 2 * math.pi / cast.normalCount
             local impact_x = cast.x + math.cos(angle) * cast.outerRadius
             local impact_y = cast.y + math.sin(angle) * cast.outerRadius
-            play_arrow(BURNING_ARROW_MODEL, jass.GetUnitX(hero), jass.GetUnitY(hero), impact_x, impact_y)
-            play_effect(IMPACT_MODEL, impact_x, impact_y)
+            play_effect("war3mapModel\\jdv_fall.mdx", impact_x, impact_y)
             damage_area_with_mark(hero, impact_x, impact_y, cast.normalArea, cast.normalAmount, cast.marked)
             cast.index = cast.index + 1
             return
         end
-        play_arrow(BURNING_ARROW_MODEL, jass.GetUnitX(hero), jass.GetUnitY(hero), cast.x, cast.y)
-        play_effect(IMPACT_MODEL, cast.x, cast.y)
+        play_effect("war3mapModel\\jdv_eclipse.mdx", cast.x, cast.y)
         damage_area_with_mark(hero, cast.x, cast.y, cast.finalArea, cast.finalAmount, cast.marked)
         cancel_cast(hero, cast)
     end)
+end
+
+local function clear_hero_effects(hero, state)
+    for cast in pairs(state.casts) do cancel_cast(hero, cast) end
+    for target in pairs(state.marks) do clear_mark(hero, target) end
 end
 
 local function cleanup_dead_or_expired_marks()
     clock = clock + 0.05
     for hero, state in pairs(hero_states) do
         if not is_alive(hero) then
-            local casts, targets = {}, {}
-            for cast in pairs(state.casts) do table.insert(casts, cast) end
-            for target in pairs(state.marks) do table.insert(targets, target) end
-            for _, cast in ipairs(casts) do cancel_cast(hero, cast) end
-            for _, target in ipairs(targets) do clear_mark(hero, target) end
+            clear_hero_effects(hero, state)
         else
             for target, mark in pairs(state.marks) do
                 if not is_alive(target) or clock >= (mark.expiresAt or 0) then clear_mark(hero, target) end
@@ -504,12 +664,7 @@ local function register_events()
     jass.TriggerAddAction(death_trigger, function()
         local dying = type(jass.GetDyingUnit) == "function" and jass.GetDyingUnit() or jass.GetTriggerUnit()
         if dying ~= nil and heroes[dying] then
-            local state = state_for(dying)
-            local casts, targets = {}, {}
-            for cast in pairs(state.casts) do table.insert(casts, cast) end
-            for target in pairs(state.marks) do table.insert(targets, target) end
-            for _, cast in ipairs(casts) do cancel_cast(dying, cast) end
-            for _, target in ipairs(targets) do clear_mark(dying, target) end
+            clear_hero_effects(dying, state_for(dying))
         end
     end)
 end
@@ -517,6 +672,14 @@ end
 function module.start(hero_results)
     if started then return false end
     runtime_scope = lifecycle and lifecycle.acquire("rogue.skills.houyi", function()
+        for hero, state in pairs(hero_states) do clear_hero_effects(hero, state) end
+        for timer, dummy in pairs(slow_dummies) do
+            jass.PauseTimer(timer)
+            jass.DestroyTimer(timer)
+            jass.RemoveUnit(dummy)
+        end
+        slow_dummies = {}
+        heroes, hero_states, clock = {}, {}, 0
         started, spell_trigger, death_trigger, mark_timer = false, nil, nil, nil
     end) or nil
     started = true
@@ -533,11 +696,13 @@ function module.start(hero_results)
     end
     local on_damage_report = function(report)
         if report.kind == "native" and report.isBasicAttack and heroes[report.source] then
+            if report.target then play_effect(HIT_MODEL, jass.GetUnitX(report.target), jass.GetUnitY(report.target)) end
             add_day_mark(report.source, report.target, nil)
         end
     end
     if events ~= nil and type(events.on) == "function" then
-        events.on("combat.damage", on_damage_report, 0)
+        local token = events.on("combat.damage", on_damage_report, 0)
+        if runtime_scope then runtime_scope:own(function() events.off(token) end) end
     else
         damage_service.subscribe(on_damage_report)
     end

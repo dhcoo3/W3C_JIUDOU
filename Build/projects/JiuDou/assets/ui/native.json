@@ -1,0 +1,162 @@
+[
+  {
+    "from": "forest",
+    "to": "UI/JiuDou",
+    "files": [
+      "active.blp",
+      "body.blp",
+      "button.blp",
+      "chip.blp",
+      "disabled.blp",
+      "edge.blp",
+      "hover.blp",
+      "menu.blp",
+      "notice.blp",
+      "pressed.blp",
+      "row.blp",
+      "row-on.blp",
+      "slot.blp",
+      "track.blp",
+      "trim.blp"
+    ]
+  },
+  {
+    "from": "console",
+    "to": "UI/Console/Human",
+    "files": [
+      "HumanUITile01.blp",
+      "HumanUITile02.blp",
+      "HumanUITile03.blp",
+      "HumanUITile04.blp",
+      "HumanUITile-TimeIndicatorFrame.blp",
+      "HumanUITile-InventoryCover.blp"
+    ]
+  },
+  {
+    "from": "console",
+    "to": "UI/Widgets/Console/Human",
+    "files": [
+      "human-console-buttonstates2.blp"
+    ]
+  },
+  {
+    "from": "equipment",
+    "to": "ReplaceableTextures/CommandButtons",
+    "files": [
+      "BTNjd_i0w1.blp",
+      "BTNjd_i0w2.blp",
+      "BTNjd_i0w3.blp",
+      "BTNjd_i0w4.blp",
+      "BTNjd_i0w5.blp",
+      "BTNjd_i0a1.blp",
+      "BTNjd_i0a2.blp",
+      "BTNjd_i0a3.blp",
+      "BTNjd_i0a4.blp",
+      "BTNjd_i0a5.blp",
+      "BTNjd_i0b1.blp",
+      "BTNjd_i0b2.blp",
+      "BTNjd_i0b3.blp",
+      "BTNjd_i0b4.blp",
+      "BTNjd_i0b5.blp",
+      "BTNjd_i0t1.blp",
+      "BTNjd_i0t2.blp",
+      "BTNjd_i0t3.blp",
+      "BTNjd_i0t4.blp",
+      "BTNjd_i0t5.blp",
+      "BTNjd_i0q1.blp",
+      "BTNjd_i0q2.blp",
+      "BTNjd_i0q3.blp",
+      "BTNjd_i0q4.blp",
+      "BTNjd_i0q5.blp",
+      "BTNjd_i0h1.blp",
+      "BTNjd_i0h2.blp",
+      "BTNjd_i0h3.blp",
+      "BTNjd_i0h4.blp",
+      "BTNjd_i0h5.blp",
+      "BTNjd_i0f1.blp",
+      "BTNjd_i0f2.blp",
+      "BTNjd_i0f3.blp",
+      "BTNjd_i0f4.blp",
+      "BTNjd_i0f5.blp"
+    ]
+  },
+  {
+    "from": "disabled",
+    "to": "ReplaceableTextures/CommandButtonsDisabled",
+    "files": [
+      "DISjdv_sun.blp",
+      "DISBTNjd_i0w1.blp",
+      "DISBTNjd_i0w2.blp",
+      "DISBTNjd_i0w3.blp",
+      "DISBTNjd_i0w4.blp",
+      "DISBTNjd_i0w5.blp",
+      "DISBTNjd_i0a1.blp",
+      "DISBTNjd_i0a2.blp",
+      "DISBTNjd_i0a3.blp",
+      "DISBTNjd_i0a4.blp",
+      "DISBTNjd_i0a5.blp",
+      "DISBTNjd_i0b1.blp",
+      "DISBTNjd_i0b2.blp",
+      "DISBTNjd_i0b3.blp",
+      "DISBTNjd_i0b4.blp",
+      "DISBTNjd_i0b5.blp",
+      "DISBTNjd_i0t1.blp",
+      "DISBTNjd_i0t2.blp",
+      "DISBTNjd_i0t3.blp",
+      "DISBTNjd_i0t4.blp",
+      "DISBTNjd_i0t5.blp",
+      "DISBTNjd_i0q1.blp",
+      "DISBTNjd_i0q2.blp",
+      "DISBTNjd_i0q3.blp",
+      "DISBTNjd_i0q4.blp",
+      "DISBTNjd_i0q5.blp",
+      "DISBTNjd_i0h1.blp",
+      "DISBTNjd_i0h2.blp",
+      "DISBTNjd_i0h3.blp",
+      "DISBTNjd_i0h4.blp",
+      "DISBTNjd_i0h5.blp",
+      "DISBTNjd_i0f1.blp",
+      "DISBTNjd_i0f2.blp",
+      "DISBTNjd_i0f3.blp",
+      "DISBTNjd_i0f4.blp",
+      "DISBTNjd_i0f5.blp",
+      "DISa0b1.blp",
+      "DISa0b2.blp",
+      "DISa0b3.blp",
+      "DISa0b4.blp",
+      "DISa0e1.blp",
+      "DISa0e2.blp",
+      "DISa0e3.blp",
+      "DISa0e4.blp",
+      "DISa0n1.blp",
+      "DISa0n2.blp",
+      "DISa0n3.blp",
+      "DISa0n4.blp",
+      "DISa0w1.blp",
+      "DISa0w2.blp",
+      "DISa0w3.blp",
+      "DISa0w4.blp"
+    ]
+  },
+  {
+    "from": "minimap",
+    "to": ".",
+    "files": [
+      "war3mapMap.blp"
+    ]
+  },
+  {
+    "from": "loading",
+    "to": ".",
+    "files": [
+      "map-loading-forest-v1.blp"
+    ]
+  },
+  {
+    "from": "loading",
+    "to": "UI/loading",
+    "files": [
+      "LoadingScreen.mdx"
+    ]
+  }
+]

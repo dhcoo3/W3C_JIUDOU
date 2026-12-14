@@ -92,6 +92,13 @@ local function format_values(value)
     return tostring(value)
 end
 
+local function format_description(value)
+    if type(value) == "table" then
+        return tostring(value[1] or value[#value] or "")
+    end
+    return tostring(value or "")
+end
+
 local function format_default_range(ability)
     if ability.Rng == nil and ability.Area == nil then
         return "无"
@@ -137,7 +144,7 @@ local function build_ability(rawcode)
     return {
         rawcode = rawcode,
         name = ability.Name or rawcode,
-        description = ability.Ubertip or "",
+        description = format_description(ability.SelectUbertip or ability.Ubertip),
         damage = formula_damage(rawcode) or presentation.damage or format_values(ability.DataA),
         range = presentation.range or format_default_range(ability),
         cooldown = presentation.cooldown or format_default_cooldown(ability),

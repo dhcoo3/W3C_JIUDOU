@@ -3,11 +3,11 @@
 
 JiuDouSelectHeroControls = {}
 
-local TEXT_GOLD = "F3E4BE"
-local TEXT_CYAN = "4BE5F5"
-local TEXT_MUTED = "B8C2BC"
-local TEXT_DISABLED = "7E8982"
-local TEXT_WARNING = "F09A45"
+local TEXT_GOLD = "F6D48B"
+local TEXT_CYAN = "83E4E7"
+local TEXT_MUTED = "B3C8C1"
+local TEXT_DISABLED = "91A59F"
+local TEXT_WARNING = "FFAD72"
 
 local function color_text(color, value)
     return string.format("|cff%s%s|r", color, tostring(value or ""))
@@ -82,12 +82,26 @@ end
 function JiuDouSelectHeroControls.set_skill_name(view, slot, skill_index, value)
     local card = view and view.cards and view.cards[slot]
     local skill = card and card.skills and card.skills[skill_index]
-    set_dynamic_text(skill and skill.name, value, TEXT_GOLD)
+    local caption = tostring(value or ""):gsub("·", "|n")
+    set_dynamic_text(skill and skill.name, caption, TEXT_GOLD)
 end
 
 --- 设置技能详情。
 function JiuDouSelectHeroControls.set_skill_detail(view, value)
-    set_dynamic_text(view and view.detailText, value, TEXT_MUTED)
+    if not view then return end
+    -- 说明含手动换行和各级系数，按可用宽度估算换行，短说明保持大字号。
+    local size = 10
+    while size > 8 do
+        local lines = 0
+        for line in (tostring(value or ""):gsub("|n", "\n") .. "\n"):gmatch("([^\n]*)\n") do
+            local plain = line:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")
+            lines = lines + math.max(1, math.ceil(vistring.width(plain, size) / 0.525))
+        end
+        if vistring.height(lines, size) <= 0.064 then break end
+        size = size - 1
+    end
+    view.detailText:fontSize(size)
+    set_dynamic_text(view.detailText, value, TEXT_MUTED)
 end
 
 --- 设置倒计时显示文本。
@@ -103,6 +117,11 @@ end
 
 --- 设置刷新按钮文本。
 function JiuDouSelectHeroControls.set_refresh_text(view, value)
+    if view and view.refreshText then
+        local size = 12
+        while size>8 and vistring.width(value, size)>0.142 do size=size-1 end
+        view.refreshText:fontSize(size)
+    end
     set_dynamic_text(view and view.refreshText, value, TEXT_GOLD)
 end
 
@@ -134,7 +153,9 @@ function JiuDouSelectHeroControls.set_selected(view, slot)
         return
     end
     for index, card in ipairs(view.cards) do
+        card.normal:show(index ~= slot)
         card.selected:show(index == slot)
+        text_value(card.name, index == slot and TEXT_CYAN or TEXT_GOLD, card.name._jiudouText)
     end
 end
 

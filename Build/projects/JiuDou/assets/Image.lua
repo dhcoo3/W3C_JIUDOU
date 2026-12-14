@@ -3,6 +3,7 @@
 assets_image("selectHero/portraits/h0b0.blp", "selectHero/portraits/h0b0")
 assets_image("selectHero/portraits/h0e0.blp", "selectHero/portraits/h0e0")
 assets_image("selectHero/portraits/h0n0.blp", "selectHero/portraits/h0n0")
+assets_image("selectHero/portraits/jdv_sun.blp", "selectHero/portraits/jdv_sun")
 assets_image("selectHero/portraits/h0w0.blp", "selectHero/portraits/h0w0")
 assets_image("selectHero/skills/a0b1.blp", "selectHero/skills/a0b1")
 assets_image("selectHero/skills/a0b2.blp", "selectHero/skills/a0b2")

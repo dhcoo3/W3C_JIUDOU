@@ -57,10 +57,7 @@ function module.decode(parts)
     local y = tonumber(parts[19])
     if event_id == nil or player_id == nil or uid == nil or level == nil
         or attack == nil or health == nil or armor == nil or x == nil or y == nil then return nil end
-    event_id = math.floor(event_id)
-    player_id = math.floor(player_id)
-    uid = math.floor(uid)
-    level = math.floor(level)
+    if event_id % 1 ~= 0 or player_id % 1 ~= 0 or uid % 1 ~= 0 or level % 1 ~= 0 then return nil end
     if event_id <= 0 or uid <= 0 or player_id < 0 or player_id > 11 or level < 1 or level > 5 then return nil end
     return {
         eventId = event_id,

@@ -4,6 +4,8 @@ local jass = J.Common
 local config = JiuDou.module("gameplay.monster.config")
 local random = JiuDou.module("gameplay.monster.random")
 local damage_numbers = JiuDou.module("gameplay.combat.damage_numbers")
+local damage = JiuDou.module("gameplay.combat.damage")
+local projector = JiuDou.module("gameplay.hero.attribute.native_projector")
 local gold = JiuDou.module("gameplay.gold.main")
 local experience = JiuDou.module("gameplay.experience.main")
 local special_spawn = JiuDou.module("gameplay.monster.special_spawn")
@@ -11,6 +13,9 @@ local timeline_service = JiuDou.module("gameplay.monster.timeline")
 local initial_queue = JiuDou.module("gameplay.monster.initial_queue")
 local cataclysm_ui = JiuDou.module("gameplay.monster.ui.cataclysm")
 local special_count_ui = JiuDou.module("gameplay.monster.ui.special_count")
+local events = JiuDou.core.events
+local domain = JiuDou.module("gameplay.domain.main")
+local disaster = JiuDou.module("gameplay.adventure.disaster")
 
 local module = {}
 
@@ -51,8 +56,11 @@ local running = false
 local timeline = nil
 local death_trigger = nil
 local scheduler_tick = 0
+local pack_notices = {}
+local special_peak = 0
 local difficulty = nil
 local current_army_tier = 1
+local refresh_cursor, refreshed = 1, 0
 local hero_results = {}
 local session_seed_value = nil
 local active_player_ids = {}
@@ -339,8 +347,45 @@ local function apply_boss_affix(slot, unit_handle, rawcode)
     add_boss_affix_effect(slot, unit_handle)
 end
 
-local function register_unit(slot, unit_handle, rawcode, x, y, facing, active_abilities, elite_ability_rawcode)
+local function retire(slot)
+    local unit = slot.unit
+    slot_by_unit[unit] = nil
+    gold.unregister_monster(unit)
+    experience.unregister_monster(unit)
+    if damage.unregister_target then damage.unregister_target(unit) end
+    clear_boss_affix_effect(slot)
+    jass.RemoveUnit(unit)
+    refreshed = refreshed + 1
+end
+
+local function apply_trait(unit, trait, elite)
+    if trait == "swift" then
+        if jass.GetUnitMoveSpeed then jass.SetUnitMoveSpeed(unit, jass.GetUnitMoveSpeed(unit) * 1.20) end
+        jass.SetUnitVertexColor(unit, 155, 220, 255, 255)
+    elseif trait == "heavy" or elite then
+        local base = math.floor(jass.GetUnitState(unit, jass.UNIT_STATE_MAX_LIFE))
+        local abilities = JiuDou.config.equipment and JiuDou.config.equipment.statAbilities
+        if abilities and projector.apply_life_projection then
+            local bonus = elite and config.elite_life(base, current_army_tier, trait == "veteran") - base
+                or math.floor(base * 35 / 100)
+            local ok = projector.apply_life_projection(unit, abilities, bonus, 0, base)
+            local life = math.floor(jass.GetUnitState(unit, jass.UNIT_STATE_MAX_LIFE))
+            if not ok or life ~= base + bonus then
+                print(string.format("JD_BALANCE v=1 kind=projection_error tick=%d trait=%s target=%d actual=%d",
+                    scheduler_tick, trait or "elite", base + bonus, life))
+            end
+        end
+        if not trait then return end
+        jass.SetUnitScale(unit, 1.15, 1.15, 1.15)
+        jass.SetUnitVertexColor(unit, 255, 192, 112, 255)
+    end
+end
+
+local function register_unit(slot, unit_handle, rawcode, x, y, facing, active_abilities, elite_ability_rawcode, trait)
+    if slot.unit then retire(slot) end
     apply_boss_affix(slot, unit_handle, rawcode)
+    if trait or slot.kind == "elite" then apply_trait(unit_handle, trait, slot.kind == "elite") end
+    slot.tier, slot.trait, slot.lastAction = current_army_tier, trait, scheduler_tick
     slot.unit = unit_handle
     slot.rawcode = rawcode
     slot.homeX = x
@@ -358,7 +403,7 @@ local function register_unit(slot, unit_handle, rawcode, x, y, facing, active_ab
     else
         slot_by_unit[unit_handle] = slot
     end
-    damage_numbers.register_target(unit_handle)
+    damage_numbers.register_target(unit_handle, slot.kind == "boss")
     local max_life = 1
     if type(jass.GetUnitState) == "function" and jass.UNIT_STATE_MAX_LIFE ~= nil then
         max_life = math.max(1, math.floor(tonumber(jass.GetUnitState(unit_handle, jass.UNIT_STATE_MAX_LIFE)) or 1))
@@ -383,24 +428,35 @@ local function spawn_normal(slot)
     local tier_units = config.get_tier_units(current_army_tier)
     if tier_units == nil then error("普通怪阶位模板缺失：阶数=" .. tostring(current_army_tier)) end
     local rawcode = tier_units.normalRangedRawcode
-    if random.next_integer(slot.random, 1, 100) <= config.SETTINGS.normalMeleeChance then
+    local melee = random.next_integer(slot.random, 1, 100) <= (current_army_tier >= 6 and 65 or config.SETTINGS.normalMeleeChance)
+    if melee then
         rawcode = tier_units.normalMeleeRawcode
     end
     rawcode = config.get_variant_rawcode(rawcode, difficulty)
     if rawcode == nil then error("普通怪难度变体缺失：区域=" .. tostring(slot.blockId)) end
-    local x, y = get_random_point(slot.region, slot.random)
+    local x, y = slot.homeX, slot.homeY
+    if not slot.unit then x, y = get_random_point(slot.region, slot.random) end
     local facing = random.next_integer(slot.random, 0, 359)
     local unit_handle = create_unit(rawcode, x, y, facing)
-    if unit_handle == nil then
+    if not unit_handle or unit_handle == 0 then
+        if slot.unit then return false end
         error("普通怪创建失败：" .. rawcode)
     end
-    register_unit(slot, unit_handle, rawcode, x, y, facing, {}, nil)
+    local trait
+    if melee and current_army_tier >= 4 then
+        local roll = random.next_integer(slot.rankRandom, 1, 100)
+        if roll <= 10 then trait = "swift"
+        elseif roll <= 20 and current_army_tier >= 5 then trait = "heavy" end
+    end
+    register_unit(slot, unit_handle, rawcode, x, y, facing, {}, nil, trait)
+    return true
 end
 
 local function spawn_elite(slot)
     local tier_units = config.get_tier_units(current_army_tier)
     if tier_units == nil then error("精英怪阶位模板缺失：阶数=" .. tostring(current_army_tier)) end
-    local x, y = get_random_point(slot.region, slot.random)
+    local x, y = slot.homeX, slot.homeY
+    if not slot.unit then x, y = get_random_point(slot.region, slot.random) end
     local ability_index = random.next_integer(slot.random, 1, #config.ELITE_ABILITY_RAWCODES)
     local ability_rawcode = config.ELITE_ABILITY_RAWCODES[ability_index]
     local base_rawcode = tier_units.eliteRawcode
@@ -408,12 +464,15 @@ local function spawn_elite(slot)
     if rawcode == nil then error("精英怪难度变体缺失：" .. tostring(base_rawcode)) end
     local facing = random.next_integer(slot.random, 0, 359)
     local unit_handle = create_unit(rawcode, x, y, facing)
-    if unit_handle == nil then
+    if not unit_handle or unit_handle == 0 then
+        if slot.unit then return false end
         error("精英创建失败：" .. rawcode)
     end
 
     local ability_id = rawcode_to_unit_id(ability_rawcode)
     if ability_id == nil or not jass.UnitAddAbility(unit_handle, ability_id) then
+        jass.RemoveUnit(unit_handle)
+        if slot.unit then return false end
         error("精英技能添加失败：" .. ability_rawcode)
     end
     jass.SetUnitAbilityLevel(unit_handle, ability_id, 1)
@@ -423,6 +482,22 @@ local function spawn_elite(slot)
     if active_ability ~= nil then
         table.insert(active_abilities, active_ability)
     end
+    local trait
+    if current_army_tier >= 7 and random.next_integer(slot.rankRandom, 1, 100) <= (current_army_tier - 5) * 10 then
+        trait = "veteran"
+        if current_army_tier >= 8 and #config.ELITE_ABILITY_RAWCODES > 1 then
+            local index = random.next_integer(slot.rankRandom, 1, #config.ELITE_ABILITY_RAWCODES - 1)
+            if index >= ability_index then index = index + 1 end
+            local second = config.ELITE_ABILITY_RAWCODES[index]
+            local second_id = rawcode_to_unit_id(second)
+            if second_id and jass.UnitAddAbility(unit_handle, second_id) then
+                jass.SetUnitAbilityLevel(unit_handle, second_id, 1)
+                ability_rawcode = ability_rawcode .. "+" .. second
+                local active = config.get_active_ability(second)
+                if active then active_abilities[#active_abilities + 1] = active end
+            end
+        end
+    end
     register_unit(
         slot,
         unit_handle,
@@ -431,8 +506,10 @@ local function spawn_elite(slot)
         y,
         facing,
         active_abilities,
-        ability_rawcode
+        ability_rawcode, trait
     )
+    events.emit("pve.elite_spawn", {unit = unit_handle, blockId = slot.blockId, id = slot.id})
+    return true
 end
 
 local function spawn_boss(slot)
@@ -444,6 +521,7 @@ local function spawn_boss(slot)
     if unit_handle == nil then
         error("Boss 创建失败：" .. rawcode)
     end
+    local life = disaster.prepare(slot.blockId, unit_handle, difficulty.variantIndex)
     register_unit(
         slot,
         unit_handle,
@@ -462,6 +540,7 @@ local function spawn_boss(slot)
     ping_boss_minimap(x, y)
     cataclysm_ui.show()
     announce_boss_arrival(rawcode, current_army_tier, current_army_tier > previous_tier)
+    events.emit("pve.boss_spawn", {id = slot.blockId, unit = unit_handle, tick = scheduler_tick, life = life})
 end
 
 local function special_slot_before(left, right)
@@ -529,6 +608,7 @@ local function remove_special_slot(slot, despawn_alive)
     local unit_handle = slot.unit
     if unit_handle ~= nil then
         special_slot_by_unit[unit_handle] = nil
+        if damage.unregister_target then damage.unregister_target(unit_handle) end
         clear_boss_affix_effect(slot)
         if despawn_alive and is_alive(unit_handle) then
             gold.unregister_monster(unit_handle)
@@ -550,6 +630,33 @@ end
 
 update_special_count = function()
     special_count_ui.set_count(special_count)
+end
+
+-- 按玩家合并短时间内的召唤，避免大范围清怪刷掉任务和祝福提示。
+local function queue_notice(id, kind, count)
+    if id == nil then return end
+    local notice = pack_notices[id]
+    if not notice then
+        notice = {due = scheduler_tick + seconds_to_ticks(2), gold = 0, experience = 0}
+        pack_notices[id] = notice
+    end
+    if kind == "full" then notice.full = true
+    elseif kind == "experience" then notice.experience = notice.experience + count
+    else notice.gold = notice.gold + count end
+end
+
+local function flush_notices()
+    for id = 0, 11 do
+        local notice = pack_notices[id]
+        if notice and scheduler_tick >= notice.due then
+            pack_notices[id] = nil
+            local parts = {}
+            if notice.gold > 0 then parts[#parts+1] = "金币恶魔 ×" .. notice.gold end
+            if notice.experience > 0 then parts[#parts+1] = "经验恶魔 ×" .. notice.experience end
+            if notice.full then parts[#parts+1] = "特殊怪已满" end
+            special_spawn.show_to_player(id, table.concat(parts, "　"), 2)
+        end
+    end
 end
 
 local function spawn_special_pack(source_slot, pack, killer_player_id, death_x, death_y, region)
@@ -579,21 +686,10 @@ local function spawn_special_pack(source_slot, pack, killer_player_id, death_x, 
         register_unit(slot, unit_handle, variant_rawcode, x, y, facing, {}, nil)
         insert_special_slot(slot)
         special_count = special_count + 1
+        special_peak = math.max(special_peak, special_count)
     end
     update_special_count()
-    if pack == "experience" then
-        special_spawn.show_to_player(
-            killer_player_id,
-            "敌人在死亡时召唤了3只携带大量经验的恶魔。",
-            5.0
-        )
-    else
-        special_spawn.show_to_player(
-            killer_player_id,
-            string.format("敌人在死亡时召唤了%d只携带大量金钱的恶魔。", child_count),
-            5.0
-        )
-    end
+    queue_notice(killer_player_id, pack, child_count)
     return true
 end
 
@@ -622,11 +718,7 @@ local function try_special_summons(source_slot, dying_unit)
         end
     end
     if capacity_blocked then
-        special_spawn.show_to_player(
-            killer_player_id,
-            "特殊怪数量已达上限，无法容纳完整怪物包，本次召唤已跳过。",
-            5.0
-        )
+        queue_notice(killer_player_id, "full")
     end
 end
 
@@ -641,6 +733,7 @@ local function new_slot(id, kind, block_id, region, session_seed)
         random = random.create(random.derive_seed(session_seed, id)),
         affixRandom = random.create(random.derive_seed(session_seed, 10000 + id)),
         specialRandom = random.create(random.derive_seed(session_seed, 20000 + id)),
+        rankRandom = random.create(random.derive_seed(session_seed, 30000 + id)),
         generation = 0,
         respawnTick = nil,
         bossSpawnTick = nil,
@@ -694,9 +787,11 @@ local function create_slots(session_seed)
 end
 
 local function on_monster_death()
+    if not running then return end
     local dying_unit = jass.GetDyingUnit()
     local special_slot = special_slot_by_unit[dying_unit]
     if special_slot ~= nil then
+        events.emit("pve.special_death", {kind = special_slot.kind, playerId = get_killer_player_id(), rawcode = special_slot.rawcode})
         remove_special_slot(special_slot, false)
         return
     end
@@ -704,8 +799,10 @@ local function on_monster_death()
     if slot == nil then
         return
     end
-    try_special_summons(slot, dying_unit)
     slot_by_unit[dying_unit] = nil
+    if damage.unregister_target then damage.unregister_target(dying_unit) end
+    local killer_id = get_killer_player_id()
+    try_special_summons(slot, dying_unit)
     clear_boss_affix_effect(slot)
     slot.unit = nil
     slot.currentTarget = nil
@@ -716,6 +813,12 @@ local function on_monster_death()
     elseif slot.kind == "elite" then
         slot.respawnTick = scheduler_tick + seconds_to_ticks(config.SETTINGS.eliteRespawnSeconds)
     end
+    events.emit("pve.monster_death", {
+        kind = slot.kind, blockId = slot.blockId, playerId = killer_id,
+        unit = dying_unit, rawcode = slot.rawcode, slotId = slot.id, generation = slot.generation,
+        tier = slot.tier, trait = slot.trait, tick = scheduler_tick,
+        x = jass.GetUnitX(dying_unit), y = jass.GetUnitY(dying_unit),
+    })
 end
 
 local function collect_heroes()
@@ -733,12 +836,19 @@ local function find_target(slot, heroes)
     local unit_y = jass.GetUnitY(slot.unit)
     local closest = nil
     local closest_distance = nil
+    -- 普通 1 占领后保留近战压力，避免复活或转场时整区普通怪同时追来。
+    -- 精英、特殊怪和首领不受影响。取区域状态不引入新随机数。
+    local max_distance = math.huge
+    if slot.kind == "normal" and difficulty.variantIndex == 1 and domain.is_captured(slot.blockId) then
+        local radius = config.SETTINGS.capturedAggroRadius
+        max_distance = radius * radius
+    end
     for _, hero in ipairs(heroes) do
         local hero_x = jass.GetUnitX(hero)
         local hero_y = jass.GetUnitY(hero)
         if is_inside_region(slot.region, hero_x, hero_y) then
             local distance = squared_distance(unit_x, unit_y, hero_x, hero_y)
-            if closest_distance == nil or distance < closest_distance then
+            if distance <= max_distance and (closest_distance == nil or distance < closest_distance) then
                 closest = hero
                 closest_distance = distance
             end
@@ -784,6 +894,7 @@ local function update_ai()
                     slot.currentTarget = nil
                 end
             else
+                slot.lastAction = scheduler_tick
                 if slot.currentTarget ~= target then
                     jass.IssueTargetOrder(slot.unit, "attack", target)
                     slot.currentTarget = target
@@ -806,6 +917,36 @@ local function update_ai()
                 jass.IssueTargetOrder(slot.unit, "attack", target)
                 slot.currentTarget = target
             end
+        end
+    end
+end
+
+-- 只更新脱战的旧兵。检查旧位置及出生点，精英所属区取整块地图而非小出生矩形。
+local function refreshable(slot, heroes)
+    if not slot.tier or slot.tier > current_army_tier - 2 or slot.currentTarget
+        or scheduler_tick - slot.lastAction < seconds_to_ticks(6) or not is_alive(slot.unit) then return false end
+    local x, y = jass.GetUnitX(slot.unit), jass.GetUnitY(slot.unit)
+    local region = config.BLOCKS[slot.blockId].region
+    for _, hero in ipairs(heroes) do
+        local hx, hy = jass.GetUnitX(hero), jass.GetUnitY(hero)
+        if is_inside_region(region, hx, hy) or squared_distance(x, y, hx, hy) < 1800 * 1800
+            or squared_distance(slot.homeX, slot.homeY, hx, hy) < 1800 * 1800 then return false end
+    end
+    return true
+end
+
+local function refresh_old_slots()
+    if current_army_tier < 3 then return end
+    local heroes = collect_heroes()
+    if #heroes == 0 then return end
+    local changed = 0
+    for _ = 1, 8 do
+        local slot = slots[refresh_cursor]
+        refresh_cursor = refresh_cursor % (NORMAL_SLOT_COUNT + ELITE_SLOT_COUNT) + 1
+        if refreshable(slot, heroes) then
+            local spawn = slot.kind == "normal" and spawn_normal or spawn_elite
+            if spawn(slot) then changed = changed + 1 end
+            if changed >= 2 then break end
         end
     end
 end
@@ -891,10 +1032,13 @@ end
 
 on_scheduler_tick = function()
     scheduler_tick = scheduler_tick + 1
+    flush_notices()
     process_due_spawns()
     if scheduler_tick % seconds_to_ticks(config.SETTINGS.aiIntervalSeconds) == 0 then
         update_ai()
     end
+    refresh_old_slots()
+    events.emit("pve.tick", {tick = scheduler_tick, elapsed = scheduler_tick * config.SETTINGS.schedulerIntervalSeconds})
 end
 
 local function hash_text(value, seed)
@@ -909,7 +1053,7 @@ end
 --- 摘要不包含单位句柄、当前位置或目标等会随战斗变化的数据，只包含槽位生成结果与调度状态。
 ---@return string summary 当前槽位状态摘要
 function module.get_state_summary()
-    local hash = 5381
+    local hash = hash_text(tostring(refresh_cursor), 5381)
     local normal_alive = 0
     local elite_alive = 0
     local boss_alive = 0
@@ -944,6 +1088,8 @@ function module.get_state_summary()
             slot.specialRandom.state
         )
         hash = hash_text(record, hash)
+        hash = hash_text(table.concat({slot.tier or 0, slot.trait or "-", slot.rankRandom.state,
+            slot.lastAction or 0}, ","), hash)
     end
     for _, slot in ipairs(special_slots) do
         if is_alive(slot.unit) then special_alive = special_alive + 1 end
@@ -965,7 +1111,7 @@ function module.get_state_summary()
         hash = hash_text(record, hash)
     end
     return string.format(
-        "seed=%d,tick=%d,tier=%d,alive=%d/%d/%d,special=%d/%d,slots=%d+%d,hash=%d",
+        "seed=%d,tick=%d,tier=%d,alive=%d/%d/%d,special=%d/%d,slots=%d+%d,hash=%d,specialPeak=%d",
         session_seed_value or 0,
         scheduler_tick,
         current_army_tier,
@@ -976,7 +1122,7 @@ function module.get_state_summary()
         special_count,
         #slots,
         #special_slots,
-        hash
+        hash, special_peak
     )
 end
 
@@ -1017,6 +1163,9 @@ function module.start(selection, selections, session_seed)
     end)
 
     scheduler_tick = 0
+    refresh_cursor, refreshed = 1, 0
+    pack_notices = {}
+    special_count, special_peak = 0, 0
     current_army_tier = 1
     timeline = timeline_service.create("monster:" .. tostring(session_seed_value))
     if not special_spawn.start(hero_results) then
@@ -1027,6 +1176,28 @@ function module.start(selection, selections, session_seed)
     special_count_ui.start(config.SETTINGS.specialMonsterMaxAlive)
     update_special_count()
     death_trigger = jass.CreateTrigger()
+    local scope = JiuDou.core.lifecycle.acquire("monster.units", function()
+        running = false
+        for _, list in ipairs({slots, special_slots}) do
+            for _, slot in ipairs(list) do
+                clear_boss_affix_effect(slot)
+                if slot.unit ~= nil then jass.RemoveUnit(slot.unit) end
+            end
+        end
+        slots, special_slots, slot_by_unit, special_slot_by_unit = {}, {}, {}, {}
+        pack_notices = {}
+        special_count = 0
+        special_spawn.stop()
+        cataclysm_ui.hide()
+        special_count_ui.set_count(0)
+    end)
+    JiuDou.core.resource.trigger(scope, death_trigger)
+    local action_listener = events.on("combat.damage", function(report)
+        local source, target = slot_by_unit[report.source], slot_by_unit[report.target]
+        if source then source.lastAction = scheduler_tick end
+        if target then target.lastAction = scheduler_tick end
+    end, 90)
+    scope:own(function() events.off(action_listener) end)
     jass.TriggerRegisterPlayerUnitEvent(
         death_trigger,
         jass.Player(NEUTRAL_HOSTILE_PLAYER_ID),
@@ -1039,6 +1210,36 @@ function module.start(selection, selections, session_seed)
     start_scheduler()
     start_initial_spawn()
     return true
+end
+
+-- 与整局清理分开，主线结束后立即停止增援和刷怪计时。
+function module.stop_main()
+    if not running then return end
+    running = false
+    if timeline then timeline:stop() end
+    JiuDou.core.lifecycle.release("monster.units")
+end
+
+-- 只有主线登记的普通怪、精英和首领可获得战印的目标标签。
+function module.seal_target(unit)
+    local slot=slot_by_unit[unit]
+    return slot and slot.kind
+end
+
+function module.describe_unit(unit)
+    local slot = slot_by_unit[unit] or special_slot_by_unit[unit]
+    return slot and slot.rawcode or "other"
+end
+
+function module.army_snapshot()
+    local result = {tier = current_army_tier, refreshed = refreshed, old = 0, swift = 0, heavy = 0, veteran = 0}
+    for _, slot in ipairs(slots) do
+        if slot.unit and slot.kind ~= "boss" then
+            if slot.tier <= current_army_tier - 2 then result.old = result.old + 1 end
+            if slot.trait then result[slot.trait] = result[slot.trait] + 1 end
+        end
+    end
+    return result
 end
 
 JiuDou.publish("gameplay.monster.main", module)

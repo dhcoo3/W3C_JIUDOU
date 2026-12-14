@@ -18,6 +18,11 @@ module.ATTACK_SPEED_MAX_PERCENT = ATTACK_SPEED_MAX_PERCENT
 module.ATTACK_SPEED_MAX_BONUS_PERCENT = ATTACK_SPEED_MAX_PERCENT - 100
 local empty_values = attribute_schema.empty
 local copy_values = attribute_schema.copy
+local function copy_snapshot(values)
+    local copy = copy_values(values)
+    copy.primary_total = copy.strength + copy.agility + copy.intelligence
+    return copy
+end
 
 local applied_states = {}
 local listeners = {}
@@ -45,7 +50,7 @@ local PRIMARY_ATTRIBUTE_BY_CODE = {
 --- Warcraft 原生升级或属性重算可能保留缓存值、却覆盖 AIsx 的实际等级。
 local function apply_attack_speed_projection(hero, state, abilities, desired_attack_speed)
     if abilities.attackSpeedPositive == nil or abilities.attackSpeedNegative == nil then return false end
-    -- previous_value 故意传入当前目标值，让八个数字技能无论缓存是否变化都逐个核对。
+    -- previous_value 故意传入当前目标值，让正负两组技能无论缓存是否变化都逐个核对。
     if not native_projector.apply_signed_projection(
         hero,
         abilities.attackSpeedPositive,
@@ -70,7 +75,11 @@ local function make_state(hero, primary_attribute, hero_rawcode)
     local unit = unit_config[hero_rawcode or ""] or {}
     local base_attack_speed_percent = math.max(1, math.floor(tonumber(unit.initialAttackSpeedPercent) or 100))
     return {
+        permanentDamageBp = 0,
+        permanentLifeBp = 0,
         appliedSources = empty_values(),
+        limited = {},
+        requested = {},
         applied = {
             attack = 0,
             health = 0,
@@ -102,9 +111,8 @@ local function calculate_attack_speed_projection(state, total)
         ATTACK_SPEED_MIN_PERCENT,
         math.min(ATTACK_SPEED_MAX_PERCENT, (state.baseAttackSpeedPercent or 100) + total.attack_speed_percent)
     )
-    -- AIsx 使用十分之一百分比定点。敏捷原生攻速已由游戏常数归零。
-    local desired_attack_speed = (attack_speed_percent - 100) * 10
-    return attack_speed_percent, desired_attack_speed
+    -- 输入是整数百分点。生成器把个位、十位、百位分别映射到 0.01、0.1、1.0。
+    return attack_speed_percent, attack_speed_percent - 100
 end
 
 local function apply_primary_attribute(hero, state, attribute_id, getter, setter, source_total)
@@ -328,6 +336,47 @@ function module.clear_source(hero, source_id)
     return refreshed
 end
 
+local function limit_projection(state, attribute_id, positive, negative, value)
+    state.requested[attribute_id] = value
+    local maximum = math.min(native_projector.get_max_projected_value(positive) or 0,
+        native_projector.get_max_projected_value(negative) or 0)
+    local projected = math.max(-maximum, math.min(maximum, value))
+    state.limited[attribute_id] = projected ~= value
+    return projected
+end
+
+function module.is_projection_limited(hero, attribute_id)
+    local state = applied_states[hero]
+    return state ~= nil and state.limited[attribute_id] == true
+end
+
+-- 永久加成以基点为单位，绕开整数百分比属性的截断。先完成本局公式，再乘一次局外层。
+local function projected_health(state, strength, total)
+    local base = math.max(0, math.floor(state.baseMaxLife or 0))
+    local amp = math.floor(strength / 10) + total.health_amplification_percent
+    local health = math.floor((base + strength * 25.0 + total.health) * (100 + amp) / 100)
+    return base, amp, math.floor(health * (10000.0 + state.permanentLifeBp) / 10000)
+end
+
+--- 仅传入已读回的局外合计，相同英雄再次设置时覆盖旧值。100 基点 = 1%。
+function module.set_permanent(hero, damageBp, lifeBp)
+    local state = applied_states[hero]
+    if not state or type(damageBp) ~= "number" or type(lifeBp) ~= "number"
+        or damageBp % 1 ~= 0 or lifeBp % 1 ~= 0 or damageBp < 0 or lifeBp < 0 then return false end
+    local damage, life = state.permanentDamageBp, state.permanentLifeBp
+    state.permanentDamageBp = math.min(1200, damageBp)
+    state.permanentLifeBp = math.min(1300, lifeBp)
+    if module.refresh(hero) then return true end
+    state.permanentDamageBp, state.permanentLifeBp = damage, life
+    module.refresh(hero)
+    return false
+end
+
+function module.get_permanent_damage_bp(hero)
+    local state = applied_states[hero]
+    return state and state.permanentDamageBp or 0
+end
+
 --- 刷新所有来源并投影到 Warcraft 原生属性。
 ---@param hero unit
 ---@return boolean refreshed
@@ -350,21 +399,21 @@ function module.refresh(hero)
     local attribute_attack = primary_value * 2
         + snapshot.strength + snapshot.agility + snapshot.intelligence - primary_value
     -- 主属性原生攻击奖励已归零，因此全部项目属性攻击力只投影一次。
-    local desired_hidden_attack = attribute_attack + total.attack
+    local desired_hidden_attack = limit_projection(state, "attack", abilities.attack,
+        abilities.attackDecrease, attribute_attack + total.attack)
     if state.applied.attack ~= desired_hidden_attack then
         if not native_projector.apply_signed_projection(
             hero, abilities.attack, abilities.attackDecrease, desired_hidden_attack, state.applied.attack
         ) then return false end
         state.applied.attack = desired_hidden_attack
     end
-    local health_amplification = math.floor(snapshot.strength / 10) + total.health_amplification_percent
-    local health_base = math.max(0, math.floor(state.baseMaxLife or 0))
-    local desired_health = math.floor((health_base + snapshot.strength * 25 + total.health)
-        * (100 + health_amplification) / 100)
+    local health_base, health_amplification, desired_health = projected_health(state, snapshot.strength, total)
     -- Warcraft III 1.27 不支持可靠地通过 UNIT_STATE_MAX_LIFE 直接设置最大生命。
-    -- 使用临时 AIlf 七位数字状态写入，最大可增加/减少 9,999,999 点生命。
+    -- 使用临时 AIlf 七位数字状态分段写入，最终上限以原生读回为准。
     local desired_hidden_health = desired_health - health_base
-    if state.applied.health ~= desired_hidden_health then
+    state.requested.health = desired_hidden_health
+    -- 复活可能重置原生最大生命。投影器会读回并只补缺失差值。
+    if state.applied.health ~= desired_hidden_health or state.permanentLifeBp > 0 then
         if not native_projector.apply_life_projection(
             hero, abilities, desired_hidden_health, state.applied.health, health_base
         ) then
@@ -379,8 +428,8 @@ function module.refresh(hero)
         state.applied.health = desired_hidden_health
     end
     -- 敏捷原生护甲和项目敏捷护甲均不存在；只投影显式固定护甲来源。
-    local desired_armor_tenth = math.floor(state.baseArmorTenth or 0) + total.armor * 10
-    local desired_hidden_armor = total.armor * 10
+    local desired_hidden_armor = limit_projection(state, "armor", abilities.armor, abilities.armorDecrease, total.armor * 10)
+    local desired_armor_tenth = math.floor(state.baseArmorTenth or 0) + desired_hidden_armor
     if state.applied.armor ~= desired_hidden_armor then
         if not native_projector.apply_signed_projection(
             hero, abilities.armor, abilities.armorDecrease, desired_hidden_armor, state.applied.armor
@@ -397,25 +446,73 @@ function module.refresh(hero)
         state.applied.moveSpeed = total.moveSpeed
     end
 
-    snapshot.attack = (state.baseAttack or 0) + attribute_attack + total.attack
+    snapshot.attack = (state.baseAttack or 0) + desired_hidden_attack
     snapshot.health = desired_health
     snapshot.armor = math.floor(desired_armor_tenth / 10)
     snapshot.moveSpeed = (state.baseMoveSpeed or 0) + total.moveSpeed
     snapshot.attack_speed_percent = attack_speed_percent
     snapshot.basic_attack_bonus_percent = math.floor(snapshot.agility / 10)
         + total.basic_attack_bonus_percent
+    snapshot.skill_damage_percent = math.floor(snapshot.intelligence / 10) + total.skill_damage_percent
     snapshot.health_amplification_percent = health_amplification
+    snapshot.primary_total = snapshot.strength + snapshot.agility + snapshot.intelligence
+    snapshot.hit_percent = math.max(0, 100 + total.hit_percent)
+    snapshot.dodge_percent = math.max(0, total.dodge_percent)
+    snapshot.basic_crit_damage_percent = math.max(100, 150 + total.basic_crit_damage_percent)
+    snapshot.skill_crit_damage_percent = math.max(100, 150 + total.skill_crit_damage_percent)
+    snapshot.basic_crit_percent = math.max(0, math.min(100, total.basic_crit_percent))
+    snapshot.skill_crit_percent = math.max(0, math.min(100, total.skill_crit_percent))
+    snapshot.armor_penetration = math.max(0, total.armor_penetration)
+    snapshot.damage_reduction_percent = math.max(0, math.min(100, total.damage_reduction_percent))
+    snapshot.mana_regen = math.max(0, total.mana_regen)
+    snapshot.lifesteal_percent = math.max(0, total.lifesteal_percent)
+    snapshot.lumber_drop_bonus_percent = total.lumber_drop_bonus_percent
+    snapshot.kill_bonus_percent = total.kill_bonus_percent
     state.snapshot = snapshot
-    notify_listeners(hero, copy_values(snapshot))
+    notify_listeners(hero, copy_snapshot(snapshot))
     return true
 end
 
---- 返回当前十项最终属性快照。攻击、生命、护甲和攻速已包含三维派生、固定加成及百分比结算。
+function module.get_stat(hero, id)
+    local state = applied_states[hero]
+    return state and state.snapshot[id]
+end
+
+--- 返回最终属性快照。攻击、生命、护甲和攻速已包含三维派生、固定加成及百分比结算。
 ---@param hero unit
 ---@return table<string, integer> snapshot
 function module.get_snapshot(hero)
     local state = applied_states[hero]
-    return state and copy_values(state.snapshot) or empty_values()
+    return copy_snapshot(state and state.snapshot)
+end
+
+--- 攻击用最低伤害，护甲用实际点数，生命用最大生命。攻甲读回的是隐藏技能等级。
+function module.get_projection_debug(hero)
+    local state = applied_states[hero]
+    if not state then return nil end
+    local abilities = equipment_config.statAbilities
+    local function digits(rawcodes)
+        local result = 0
+        for index, level in ipairs(native_projector.get_ability_levels(hero, rawcodes)) do
+            result = result + math.max(0, level - 1) * 10 ^ (index - 1)
+        end
+        return result
+    end
+    local function read(id, base, scale, actual)
+        return {
+            requested = (base + (state.requested[id] or 0)) / scale,
+            applied = (base + state.applied[id]) / scale,
+            actual = actual / scale,
+            limited = state.limited[id] == true,
+        }
+    end
+    return {
+        attack = read("attack", state.baseAttack, 1,
+            state.baseAttack + digits(abilities.attack) - digits(abilities.attackDecrease)),
+        armor = read("armor", state.baseArmorTenth, 10,
+            state.baseArmorTenth + digits(abilities.armor) - digits(abilities.armorDecrease)),
+        health = read("health", state.baseMaxLife, 1, jass.GetUnitState(hero, jass.UNIT_STATE_MAX_LIFE)),
+    }
 end
 
 --- 返回攻速投影的配置、期望等级和实际隐藏技能等级，仅供调试读取。
@@ -427,10 +524,10 @@ function module.get_attack_speed_debug(hero)
     local total = sum_sources(hero)
     local snapshot = state.snapshot or empty_values()
     local agility = math.floor(tonumber(snapshot.agility) or 0)
-    local target_percent, desired_projection_tenth = calculate_attack_speed_projection(state, total)
+    local target_percent, bonus_percent = calculate_attack_speed_projection(state, total)
     local unit = unit_config[state.heroRawcode or ""] or {}
-    local positive_value = math.max(0, desired_projection_tenth)
-    local negative_value = math.max(0, -desired_projection_tenth)
+    local positive_value = math.max(0, bonus_percent)
+    local negative_value = math.max(0, -bonus_percent)
     local abilities = equipment_config.statAbilities or {}
     return {
         heroRawcode = state.heroRawcode,
@@ -442,7 +539,7 @@ function module.get_attack_speed_debug(hero)
             and math.floor((math.max(0, tonumber(unit.cool1) or 0) * 100 / target_percent) * 1000 + 0.5) / 1000 or 0,
         agility = agility,
         nativeAgilityBonusTenth = 0,
-        desiredProjectionTenth = desired_projection_tenth,
+        desiredProjectionTenth = bonus_percent * 10, -- 保持调试接口的十分位单位
         positive = {
             rawcodes = abilities.attackSpeedPositive or {},
             expectedLevels = native_projector.get_digit_levels(positive_value, abilities.attackSpeedPositive),
@@ -465,10 +562,7 @@ function module.get_health_debug(hero)
     local total = sum_sources(hero)
     local snapshot = state.snapshot or empty_values()
     local strength = math.floor(tonumber(snapshot.strength) or 0)
-    local health_base = math.max(0, math.floor(tonumber(state.baseMaxLife) or 0))
-    local health_amplification = math.floor(strength / 10) + total.health_amplification_percent
-    local desired_health = math.floor((health_base + strength * 25 + total.health)
-        * (100 + health_amplification) / 100)
+    local health_base, health_amplification, desired_health = projected_health(state, strength, total)
     local desired_projection = desired_health - health_base
     local abilities = equipment_config.statAbilities or {}
     local current_life = type(jass.GetUnitState) == "function" and jass.UNIT_STATE_LIFE ~= nil
@@ -480,6 +574,7 @@ function module.get_health_debug(hero)
         strength = strength,
         fixedHealth = total.health,
         amplificationPercent = health_amplification,
+        permanentLifeBp = state.permanentLifeBp,
         desiredLife = desired_health,
         desiredProjection = desired_projection,
         appliedProjection = math.floor(tonumber(state.applied.health) or 0),
@@ -532,8 +627,8 @@ end
 ---@return integer percent 技能伤害百分比加成
 function module.get_skill_damage_bonus_percent(hero)
     local snapshot = module.get_snapshot(hero)
-    local intelligence = math.max(0, math.floor(tonumber(snapshot.intelligence) or 0))
-    return math.max(0, math.floor(intelligence / 10))
+    -- 通用肉鸽的技能增伤由 skill_damage 另行传入，这里只结算智力与属性来源。
+    return math.max(0, math.floor(tonumber(snapshot.skill_damage_percent) or 0))
 end
 
 ---@param hero unit

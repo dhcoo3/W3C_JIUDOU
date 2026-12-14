@@ -3,7 +3,6 @@
 --- 再把完整实例同步给所有客户端，避免各客户端重新随机出不同装备。
 local jass = J.Common
 local config = JiuDou.config.mystery_shop
-local item_config = JiuDou.config.items
 local equipment = JiuDou.module("gameplay.equipment.main")
 local equipment_instance = JiuDou.module("gameplay.equipment.instance")
 local courier = JiuDou.module("gameplay.courier.main")
@@ -143,6 +142,8 @@ local function apply_percent_state(unit_handle, current_state, maximum_state, pe
     if maximum <= 0 or amount <= 0 then
         return false
     end
+    local seal = JiuDou.gameplay.seal
+    if seal and seal.main then amount=seal.main.restore(unit_handle,amount,"mana",maximum-current) end
     jass.SetUnitState(unit_handle, current_state, math.min(maximum, current + amount))
     return true
 end
@@ -165,6 +166,8 @@ local function apply_health_percent(unit_handle, percent)
         print(string.format("生命药结算失败：当前=%.1f，最大=%.1f，比例=%s", current, maximum, tostring(percent)))
         return false
     end
+    local seal = JiuDou.gameplay.seal
+    if seal and seal.main then amount=seal.main.restore(unit_handle,amount,"heal",maximum-current) end
     local target = math.min(maximum, current + amount)
     if type(jass.SetWidgetLife) == "function" then
         jass.SetWidgetLife(unit_handle, target)
@@ -181,6 +184,10 @@ local function apply_health_percent(unit_handle, percent)
     if target > current + 0.001 and actual <= current + 0.001 then
         print(string.format("生命药写入失败：当前=%.1f，目标=%.1f，写后=%.1f，最大=%.1f", current, target, actual, maximum))
         return false
+    end
+    if JiuDou.core.events then
+        JiuDou.core.events.emit("combat.heal", {target = unit_handle, requested = amount,
+            amount = math.max(0, actual - current), origin = "mysteryShop.health"})
     end
     return true
 end
@@ -268,14 +275,14 @@ local function parse_result(parts)
         return nil
     end
     local hero = hero_by_player[result.playerId]
-    local item = item_config[result.rawcode]
-    if not active_player_by_id[result.playerId] or hero == nil or item == nil or item.isEquipment ~= 1 then return nil end
+    if not active_player_by_id[result.playerId] or hero == nil or result.level > 3
+        or not equipment_instance.matches_template(result.rawcode, result.templateId, result.level) then return nil end
     result.hero = hero
     return result
 end
 
 local function on_sync_message(message, sender_id)
-    if sender_id ~= nil and sender_id ~= 0 then
+    if sender_id ~= 0 then
         return
     end
     local parts = sync.split(message or "", "|")
@@ -368,16 +375,23 @@ local function on_sell()
     if processed_items[sold_item] then
         return
     end
-    local player_id = equipment_instance.get_player_id(buyer)
-    if player_id == nil or not active_player_by_id[player_id] or hero_by_player[player_id] ~= buyer then
-        return
-    end
+    local player_id, hero = get_consumable_owner(buyer)
+    if player_id == nil then return end
     local box_rawcode = get_item_rawcode(sold_item)
     local box_level = box_rawcode and config.boxByRawcode[box_rawcode] or nil
-    if box_level == nil or box_level < 1 or box_level > 3 then
+    local potion = box_rawcode and config.consumableByRawcode[box_rawcode]
+    if not box_level and not potion then return end
+    processed_items[sold_item] = true
+    -- 原生商店已扣款。所有客户端在售出时只记录实际商品价格，不重复写账户。
+    local item = JiuDou.config.items and JiuDou.config.items[box_rawcode]
+    local price = item and item.goldcost or (potion and potion.price)
+    if price and price > 0 and JiuDou.core.events then
+        JiuDou.core.events.emit("pve.gold", {playerId = player_id, delta = -price,
+            reason = "shop." .. (box_level and ("box" .. box_level) or potion.kind)})
+    end
+    if hero ~= buyer or box_level == nil or box_level < 1 or box_level > 3 then
         return
     end
-    processed_items[sold_item] = true
     -- 这里只消耗购买者拿到的装备箱实例；商店库存不在这里删除，
     -- 由原生 stockRegen 在 1 秒后恢复。
     if type(jass.RemoveItem) == "function" then

@@ -1,5 +1,5 @@
 --- 装备结果生成器。
---- 只有房主调用掉落和合成生成；所有随机使用可复现的确定性随机流。
+--- 掉落由房主生成，锻造台从同步输入生成。所有随机使用可复现的确定性随机流。
 local config = JiuDou.config.equipment
 local random = JiuDou.module("gameplay.monster.random")
 local instance = JiuDou.module("gameplay.equipment.instance")
@@ -31,6 +31,8 @@ local function weighted_pick(rows, weight_field, rng, filter)
     if total <= 0 then
         return nil, nil
     end
+    -- 不依赖不同客户端的哈希表遍历顺序。
+    table.sort(candidates, function(a, b) return a.key < b.key end)
     local roll = random.next_integer(rng, 1, total)
     for _, candidate in ipairs(candidates) do
         roll = roll - candidate.weight

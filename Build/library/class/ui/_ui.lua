@@ -370,6 +370,7 @@ end
 ---@return self
 function _index:show(status)
     if (type(status) == "boolean" and self._show ~= status) then
+        local wasVisible = self:isShow()
         self._show = status
         japi.DZ_FrameShow(self._handle, status)
         if (true == status) then
@@ -385,6 +386,10 @@ function _index:show(status)
                 japi.UISetEsc(self:id(), nil)
             end
         end
+        -- 鼠标事件按实际可见性成对注册。父窗口隐藏时切页，只更新本地显示标志。
+        if (wasVisible == self:isShow()) then
+            return self
+        end
         local _f = nil
         _f = function(o)
             local evtList = event.get("async", o)
@@ -399,7 +404,10 @@ function _index:show(status)
             local child = o:children()
             if (type(child) == "table") then
                 for _, c in pairx(child) do
-                    _f(c)
+                    -- 独立收起的子树不参与这次切换，否则展开时会重复增加悬停计数。
+                    if (c._show) then
+                        _f(c)
+                    end
                 end
             end
         end

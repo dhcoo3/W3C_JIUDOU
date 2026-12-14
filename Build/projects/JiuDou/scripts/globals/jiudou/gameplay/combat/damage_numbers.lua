@@ -11,10 +11,10 @@ local module = {}
 
 local POOL_CAPACITY = 64
 local UPDATE_INTERVAL_SECONDS = 0.05
-local DISPLAY_DURATION_SECONDS = 1.20
-local FADE_START_SECONDS = 0.80
-local TEXT_HEIGHT = 0.024
-local TEXT_HEIGHT_OFFSET = 100.0
+local DISPLAY_DURATION_SECONDS = 0.90
+local FADE_START_SECONDS = 0.55
+local TEXT_HEIGHT = 0.021
+local TEXT_HEIGHT_OFFSET = 130.0
 local TEXT_VELOCITY_Y = 0.0355
 local COLOR_RED = 255
 local COLOR_GREEN = 220
@@ -29,7 +29,7 @@ local COLOR_ALPHA = 255
 local GOLD_COLOR_RED = 255
 local GOLD_COLOR_GREEN = 215
 local GOLD_COLOR_BLUE = 0
-local HORIZONTAL_OFFSETS = {-18.0, -12.0, -6.0, 0.0, 6.0, 12.0, 18.0}
+local HORIZONTAL_OFFSETS = {-36.0, 36.0, 0.0, -24.0, 24.0, -12.0, 12.0}
 
 ---@class DamageNumberEntry
 ---@field tag texttag 原生文本标签
@@ -317,8 +317,8 @@ end
 --- Warcraft III 1.27 仅支持指定单位的 EVENT_UNIT_DAMAGED，不能注册全局玩家受伤事件。
 ---@param target unit 敌方单位句柄
 ---@return boolean registered 是否成功注册或已注册
-function module.register_target(target)
-    return damage_service.register_target(target)
+function module.register_target(target, is_boss)
+    return damage_service.register_target(target, is_boss)
 end
 
 --- Register a unit for recovery floating text. Initial life is recorded to avoid spawn noise.

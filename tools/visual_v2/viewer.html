@@ -1,0 +1,112 @@
+<!doctype html>
+<html lang="zh-CN"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>九斗 · 角色动作对照</title>
+<style>
+*{box-sizing:border-box}body{background:#071014;color:#e0e8e7;margin:0;font:15px/1.65 "Microsoft YaHei",sans-serif}
+main{max-width:1260px;margin:auto;padding:22px 3vw}header,nav,section,footer,.line{display:flex;align-items:center;flex-wrap:wrap;gap:10px}header,footer{justify-content:space-between}
+h1{font:600 26px/1.5 "SimSun",serif;margin:4px 0;letter-spacing:2px}small{color:#8dadae;font:12px Consolas,monospace;letter-spacing:1px}
+nav{margin:15px 0}button,select{border:1px solid #365053;background:#0f2228;color:#c1d7d8;padding:8px 14px;font:inherit;line-height:1.35;border-radius:5px;cursor:pointer}
+button:hover,select:hover,button[aria-pressed=true]{border-color:#cfaa69;background:#2c2b22;color:#ffda91}
+figure{margin:0;min-width:0;position:relative;border:1px solid #2b4449;border-radius:7px;overflow:hidden}
+figure+figure{border-color:#8a6e3b}figcaption{position:absolute;top:4%;left:4%;font-weight:bold;color:#c8dfe1;pointer-events:none;text-shadow:0 2px 3px #000}
+figure+figure figcaption,h1{color:#f1ca87}.pair{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+canvas{width:100%;display:block;cursor:grab;touch-action:none}canvas:active{cursor:grabbing}
+section{background:#0d1d21;margin:12px 0;border-radius:6px;padding:12px}
+input{flex:1;min-width:85px;accent-color:#e9c788}output{font:14px Consolas,monospace;color:#f4d499;text-align:right;min-width:116px}
+footer,p{color:#88a6a8;font-size:13px}p{margin:8px 0}#play{background:#e8c58a;color:#172225;min-width:74px}#steps{margin-top:12px}
+@media(max-width:780px){main{padding:12px}button,select{padding:7px;font-size:13px}header small{display:none}figcaption{font-size:12px}section{padding:8px}.pair{gap:5px}input{order:6;flex-basis:100%}}
+</style>
+<main>
+<header><h1>九斗 · 角色动作对照</h1><small>JIU DOU &nbsp; / &nbsp; MDX 800 &nbsp; + &nbsp; BLP 1</small></header>
+<nav id="tabs" aria-label="角色"></nav>
+<div class="pair">
+<figure><canvas id="v1" width="570" height="494"></canvas><figcaption>V1　原样板</figcaption></figure>
+<figure><canvas id="v2" width="570" height="494"></canvas><figcaption>V2　重制版</figcaption></figure>
+</div>
+<section>
+<select id="motion" aria-label="动作"></select><button id="play">暂停</button>
+<select id="rate" aria-label="播放速度"><option value=".25">0.25 ×</option><option value=".5">0.5 ×</option><option selected value="1">1 ×</option></select>
+<input type="range" min="0" value="0" id="seek" aria-label="动作进度"><output id="time"></output>
+</section>
+<footer><div class="line" id="angles"></div><div class="line"><button id="snow" aria-pressed="false">雪地底色</button><button id="reset">重置视角</button></div></footer>
+<div id="steps" class="line"></div>
+<p>拖动任一画面可同步旋转，滚轮缩放。两版按动作进度同步，时间以 V2 为准。按空格可暂停或继续。</p>
+<p>离线读取模型、骨骼和贴图，光照为预览模拟。请结合沙盒实拍判断游戏内的亮度及视觉效果。</p>
+</main>
+<script>
+@@ENGINE@@
+</script>
+<script>
+'use strict'
+const packages=@@DATA@@
+const el=id=>document.getElementById(id),motion=el('motion'),scrub=el('seek'),play=el('play')
+const drawings=['v1','v2'].map(id=>el(id).getContext('2d'))
+const names=['jdv_sun','jdv_moon','jdv_sun_Portrait','jdv_moon_Portrait']
+const clips=[['待机','回望','移动','普攻 · 点射','普攻 · 转胯','施法','蓄力 / 贯日箭','觉醒','死亡','复活','消散'],['待机','警戒','行走','疾奔','撕咬','爪击','低伏','扑击','仰啸','死亡','衰败'],['头像 · 待机','头像 · 转头']]
+let pair,choice=0,which=0,duration=1,ms=0,running=true,yaw,tilt,zoom,snow=false,drag=null,stamp=0
+function button(holder,title,fn){
+ const b=document.createElement('button');b.textContent=title;b.onclick=fn;el(holder).append(b);return b
+}
+function openAsset(bank,name){
+ const bytes=k=>Uint8Array.from(atob(bank[k]),v=>v.charCodeAt(0))
+ const model=binary(bytes(name)),textures={}
+ for(const t of model.tex)textures[t]=blp(bytes(t))
+ return {model,textures}
+}
+function paint(){
+ el('time').textContent=Math.round(ms)+' / '+duration+' ms'
+ scrub.value=Math.round(ms)
+ for(let j=0;j<2;j++){
+  const ctx=drawings[j],{width:w,height:h}=ctx.canvas,{model,textures}=pair[j]
+  const [,a,b]=model.seq[which]
+  const pixels=frame(model,textures,a+ms*(b-a)/duration,w,h,yaw,tilt,snow,zoom)
+  ctx.putImageData(new ImageData(pixels,w,h),0,0)
+ }
+}
+function resume(on){running=on;play.textContent=on?'暂停':'播放';stamp=performance.now()}
+function poseAt(index,t=0,freeze=false){
+ which=index;motion.value=String(index)
+ const [,a,b]=pair[1].model.seq[which]
+ duration=b-a;scrub.max=duration;ms=Math.min(t,duration)
+ resume(!freeze);paint()
+}
+function resetCamera(){
+ yaw=[-.58,-1.35,-.23,-.62][choice];tilt=choice>1?.11:.16
+ zoom=[.94,1.01,.92,.91][choice]
+}
+function choose(n){
+ choice=n;resetCamera()
+ pair=[packages.prior,packages.current].map(p=>openAsset(p,names[n]))
+ Array.from(el('tabs').children).forEach((b,i)=>b.setAttribute('aria-pressed',i===n))
+ motion.replaceChildren()
+ clips[Math.min(n,2)].forEach((title,i)=>motion.add(new Option(title+'  ·  '+pair[1].model.seq[i][0],i)))
+ el('steps').replaceChildren()
+ const steps=n===0?[['拉满',3,180],['前摇 200 ms',3,200],['随动',3,260],['转胯',4,180],['贯日箭',6,12]]:
+ n===1?[['疾奔',3,184],['低伏末帧',6,1740],['扑击首帧',7,0],['腾空',7,245],['落地',7,495]]:[]
+ for(let [label,i,t] of steps)button('steps',label,()=>poseAt(i,t,true))
+ poseAt(0)
+}
+;['后羿','啸月狼王','后羿头像','狼王头像'].forEach((v,i)=>button('tabs',v,()=>choose(i)))
+for(const [label,a,b] of [['正面',0,.05],['侧面',-Math.PI/2,.06],['背面',Math.PI,.15],['游戏俯角',-1.05,.86]]){
+ button('angles',label,()=>{yaw=a;tilt=b;paint()})
+}
+el('reset').onclick=()=>{resetCamera();paint()}
+el('snow').onclick=()=>{snow=!snow;el('snow').setAttribute('aria-pressed',snow);paint()}
+play.onclick=()=>resume(!running)
+motion.onchange=()=>poseAt(Number(motion.value))
+scrub.oninput=()=>{resume(false);ms=Number(scrub.value);paint()}
+document.addEventListener('keydown',e=>{if(e.code==='Space'&&e.target===document.body){e.preventDefault();resume(!running)}})
+for(const {canvas:c} of drawings){
+ c.onpointerdown=e=>{drag=[e.clientX,e.clientY,yaw,tilt];c.setPointerCapture(e.pointerId)}
+ c.onpointermove=e=>{if(drag){yaw=drag[2]+(e.clientX-drag[0])*.012;tilt=Math.max(-.65,Math.min(1.52,drag[3]+(e.clientY-drag[1])*.008));paint()}}
+ c.onlostpointercapture=c.onpointerup=c.onpointercancel=()=>drag=null
+ c.onwheel=e=>{e.preventDefault();zoom=Math.min(2.8,Math.max(.48,zoom*Math.exp(-e.deltaY*.001)));paint()}
+}
+function loop(now){
+ if(running&&!drag&&now-stamp>=32){ms=(ms+Math.min(160,now-stamp)*Number(el('rate').value))%duration;stamp=now;paint()}
+ if(drag)stamp=now
+ requestAnimationFrame(loop)
+}
+choose(0);requestAnimationFrame(loop)
+</script></html>

@@ -48,8 +48,9 @@ local function set_ability_level(unit_handle, rawcode, level)
     local current = type(jass.GetUnitAbilityLevel) == "function"
         and (jass.GetUnitAbilityLevel(unit_handle, ability_id) or 0) or 0
     if current <= 0 and not jass.UnitAddAbility(unit_handle, ability_id) then return false end
-    if current ~= level then jass.SetUnitAbilityLevel(unit_handle, ability_id, level) end
-    return true
+    if current == level then return true end
+    if jass.SetUnitAbilityLevel(unit_handle, ability_id, level) == false then return false end
+    return type(jass.GetUnitAbilityLevel) ~= "function" or jass.GetUnitAbilityLevel(unit_handle, ability_id) == level
 end
 
 local function apply_digit_stat(hero, rawcodes, value, previous_value)
@@ -58,7 +59,7 @@ local function apply_digit_stat(hero, rawcodes, value, previous_value)
     value = normalize_projected_value(value, maximum)
     previous_value = normalize_projected_value(previous_value, maximum)
     local function set_digits(reverse)
-        local start_index, end_index, step = reverse and 4 or 1, reverse and 1 or 4, reverse and -1 or 1
+        local start_index, end_index, step = reverse and #rawcodes or 1, reverse and 1 or #rawcodes, reverse and -1 or 1
         for index = start_index, end_index, step do
             local divisor = 10 ^ (index - 1)
             local level = math.floor(value / divisor) % 10 + 1
@@ -123,7 +124,7 @@ local function apply_temporary_life_digit(hero, rawcode, level)
     if not jass.UnitAddAbility(hero, ability_id) then return false end
     local level_ok = jass.SetUnitAbilityLevel(hero, ability_id, level)
     local remove_ok = jass.UnitRemoveAbility(hero, ability_id)
-    return level_ok ~= false and remove_ok ~= false
+    return level_ok ~= false and level_ok ~= 0 and remove_ok ~= false
 end
 
 local function apply_temporary_life_digits(hero, rawcodes, value)
@@ -140,30 +141,47 @@ local function apply_temporary_life_digits(hero, rawcodes, value)
     return true
 end
 
+local function apply_life_delta(hero, abilities, maximum, delta)
+    local rawcodes = delta > 0 and abilities.healthIncrease or abilities.healthDecrease
+    -- 七位技能可重复使用，整段先写最高位，余数只拆一次。
+    local remaining, step = math.abs(delta), (maximum + 1) / 10 * 9
+    while remaining > 0 do
+        local chunk = remaining > maximum and step or remaining
+        if not apply_temporary_life_digits(hero, rawcodes, chunk) then return false end
+        remaining = remaining - chunk
+    end
+    return true
+end
+
 --- 通过临时 AIlf 技能投影最大生命，保持当前生命百分比。
 function module.apply_life_projection(hero, abilities, value, previous_value, base_maximum)
     local maximum = math.min(
         module.get_max_projected_value(abilities.healthDecrease) or 0,
         module.get_max_projected_value(abilities.healthIncrease) or 0
     )
-    if maximum <= 0 then return false end
-    value = normalize_signed_projected_value(value, maximum)
-    previous_value = normalize_signed_projected_value(previous_value, maximum)
+    if maximum <= 0 or type(jass.GetUnitState) ~= "function" or jass.UNIT_STATE_MAX_LIFE == nil then return false end
+    local expected_maximum = math.floor(tonumber(base_maximum) or 0) + math.floor(tonumber(value) or 0)
+    local before = tonumber(jass.GetUnitState(hero, jass.UNIT_STATE_MAX_LIFE))
+    if not before or expected_maximum < 1 or expected_maximum > 2147483647 then return false end
+    -- 从真实生命上限补差，重复调用或部分写入后重试均不会叠加上次的差额。
+    local delta = expected_maximum - math.floor(before)
+    if delta == 0 then return true end
     local ratio = get_state_ratio(hero, jass.UNIT_STATE_MAX_LIFE, jass.UNIT_STATE_LIFE)
-    local delta = value - previous_value
-    if delta > 0 then
-        if not apply_temporary_life_digits(hero, abilities.healthIncrease, delta) then return false end
-    elseif delta < 0 then
-        if not apply_temporary_life_digits(hero, abilities.healthDecrease, -delta) then return false end
+    local ok = apply_life_delta(hero, abilities, maximum, delta)
+    local actual = math.floor(tonumber(jass.GetUnitState(hero, jass.UNIT_STATE_MAX_LIFE)) or 0)
+    ok = ok and actual == expected_maximum
+    if not ok and actual ~= math.floor(before) then
+        -- 用读回值反向补差，涵盖中途失败和技能返回成功但写入值不一致两种情况。
+        local restored = apply_life_delta(hero, abilities, maximum, math.floor(before) - actual)
+        actual = math.floor(tonumber(jass.GetUnitState(hero, jass.UNIT_STATE_MAX_LIFE)) or 0)
+        if not restored or actual ~= math.floor(before) then
+            print(string.format("生命回滚失败：原始=%d，目标=%d，实际=%d", math.floor(before), expected_maximum, actual))
+        end
     end
     if ratio ~= nil and type(jass.SetUnitState) == "function" then
-        local maximum_life = jass.GetUnitState(hero, jass.UNIT_STATE_MAX_LIFE)
-        jass.SetUnitState(hero, jass.UNIT_STATE_LIFE, maximum_life * ratio)
+        jass.SetUnitState(hero, jass.UNIT_STATE_LIFE, actual * ratio)
     end
-    local actual_maximum = type(jass.GetUnitState) == "function" and jass.UNIT_STATE_MAX_LIFE ~= nil
-        and math.floor(tonumber(jass.GetUnitState(hero, jass.UNIT_STATE_MAX_LIFE)) or 0) or 0
-    local expected_maximum = math.floor(tonumber(base_maximum) or 0) + value
-    return actual_maximum == expected_maximum
+    return ok
 end
 
 --- 通过正负隐藏技能位投影带符号属性值。
@@ -173,7 +191,7 @@ function module.apply_signed_projection(hero, positive_abilities, negative_abili
         module.get_max_projected_value(negative_abilities) or 0
     )
     if maximum <= 0 then return false end
-    value = normalize_signed_projected_value(value, maximum)
+    if value ~= normalize_signed_projected_value(value, maximum) then return false end
     previous_value = normalize_signed_projected_value(previous_value, maximum)
     local positive = math.max(0, value)
     local negative = math.max(0, -value)

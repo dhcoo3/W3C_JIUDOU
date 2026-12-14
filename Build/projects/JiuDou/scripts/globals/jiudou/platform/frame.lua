@@ -174,6 +174,125 @@ function module.get_item_bar_button(slot)
     return nil
 end
 
+--- 直接获取 Warcraft 原生技能栏按钮。
+--- row/column 对应 DzFrameGetCommandBarButton 的行列坐标；技能物编的
+--- Buttonpos_2/Buttonpos_1 分别对应 row/column。
+---@param row integer 技能栏行，通常为 0 到 2
+---@param column integer 技能栏列，通常为 0 到 3
+---@return frame|nil button 原生技能栏按钮
+function module.get_command_bar_button(row, column)
+    refresh_japi()
+    if type(japi) ~= "table" or type(japi.DzFrameGetCommandBarButton) ~= "function" then
+        return nil
+    end
+    local ok, button = pcall(japi.DzFrameGetCommandBarButton, row, column)
+    if ok and button ~= nil and button ~= 0 then
+        return button
+    end
+    return nil
+end
+
+-- 原生详情面板包含攻击、护甲、三围和状态标签。重选时引擎可能重新显示它。
+-- 只处理单选本地英雄；多选和取消选择时不能强制 Show，否则会盖住编队栏。
+function module.hide_hero_detail(state)
+    local api = refresh_japi()
+    if not api.DzSimpleFrameFindByName or not api.DzSimpleFrameShow then return end
+    local detail = state.detail
+    if not detail then
+        detail = api.DzSimpleFrameFindByName("SimpleInfoPanelUnitDetail", 0)
+        if not detail or detail == 0 then return end
+        state.detail = detail
+    end
+    if not state.hidden or (api.KKSimpleFrameIsVisible and api.KKSimpleFrameIsVisible(detail)) then
+        api.DzSimpleFrameShow(detail, false)
+        state.hidden = true
+    end
+end
+
+function module.release_hero_detail(state)
+    if not state.hidden then return end
+    -- 直接从英雄切换到信使时，游戏可能沿用隐藏状态。只在单选时交还详情面板。
+    local api = refresh_japi()
+    if not api.KKSimpleFrameIsVisible or not api.KKSimpleFrameIsVisible(state.detail) then
+        api.DzSimpleFrameShow(state.detail, true)
+    end
+    state.hidden, state.detail = nil, nil
+end
+
+-- 枚举本地界面使用的技能 ID，状态图标不依赖已隐藏的原生 Buff 按钮。
+function module.ability_ids(unit, out)
+    local api = refresh_japi()
+    if not api.EXGetUnitAbilityByIndex or not api.EXGetAbilityId then return false end
+    local n = 0
+    for i = 0, 255 do
+        local ability = api.EXGetUnitAbilityByIndex(unit, i)
+        if not ability or ability == 0 then break end
+        local raw = api.EXGetAbilityId(ability)
+        if raw and raw > 0 then
+            n = n + 1
+            out[n] = raw
+        end
+    end
+    for i = #out, n+1, -1 do out[i] = nil end
+    return true
+end
+
+--- 只让单选的本地英雄使用自定义信息面板，多选时保留原生编队栏。
+function module.single_selection(unit, player)
+    local api = refresh_japi()
+    local single = false
+    if type(api.DzGetLocalSelectUnitCount) == "function" then
+        local ok, count = pcall(api.DzGetLocalSelectUnitCount)
+        if ok and type(count) == "number" and count >= 0 then
+            if count ~= 1 then return false, false end
+            single = true
+        end
+    end
+    -- 底栏跟随本机预览窗口。快速切换时同步选择事件可能还未到达。
+    if type(api.DzGetSelectedLeaderUnit) == "function" then
+        local ok, leader = pcall(api.DzGetSelectedLeaderUnit)
+        if ok and leader and leader ~= 0 then return leader == unit, true end
+    end
+    local selected = J.Common.IsUnitSelected(unit, player)
+    return selected, single or selected
+end
+
+--- 原生学习页把英雄技能放在命令 ID 中，技能 ID 本身是 AHer。
+--- 仅本地界面使用。缺少 KK 扩展时由调用方退回物编位置。
+function module.command_binding(button)
+    local api = refresh_japi()
+    if type(api.KKCommandButtonGetAbilityId) ~= "function"
+        or type(api.KKCommandButtonGetOrderId) ~= "function" then return end
+    local ok, ability = pcall(api.KKCommandButtonGetAbilityId, button)
+    local valid, order = pcall(api.KKCommandButtonGetOrderId, button)
+    if ok and valid and type(ability) == "number" and type(order) == "number" then
+        return ability, order
+    end
+end
+
+-- 读取当前技能实例的剩余冷却（秒）。不能缓存技能句柄，技能变身或重学会换实例。
+function module.skill_cooldown(unit, raw)
+    local api = refresh_japi()
+    if not api.EXGetUnitAbility or not api.EXGetAbilityState then return 0 end
+    local ability = api.EXGetUnitAbility(unit, raw)
+    if not ability or ability == 0 then return 0 end
+    local remaining = api.EXGetAbilityState(ability, 1) -- ABILITY_STATE_COOLDOWN
+    return remaining and remaining > 0 and remaining or 0
+end
+
+-- 原生扫光会绘制在文字上方。只在显示数字期间降低其不透明度。
+function module.soften_cooldown(button)
+    local api = refresh_japi()
+    local get = api.KKCommandGetCooldownModel or api.DzFrameGetCommandBarButtonCooldownIndicator
+    if not get or not api.DzFrameGetAlpha or not api.DzFrameSetAlpha then return end
+    local sprite = get(button)
+    if not sprite or sprite == 0 then return end
+    local alpha = api.DzFrameGetAlpha(sprite)
+    if not alpha or alpha <= 85 then return end
+    api.DzFrameSetAlpha(sprite, 85)
+    return function() api.DzFrameSetAlpha(sprite, alpha) end
+end
+
 --- 获取 Warcraft 原生物品 Tooltip 根节点。
 ---@return frame|nil tooltip 原生 Tooltip；接口缺失时为空
 function module.get_tooltip()
@@ -332,6 +451,53 @@ function module.get_tooltip_geometry()
     }
 end
 
+-- 技能、装备、英雄属性共用同一个命令栏提示。War3 会在技能刷新时主动 Show，
+-- 因此只在进入和离开时改变锚点，不在渲染循环中反复隐藏或显示。
+local tooltip_owner, parked_tip
+
+local function anchor_tip(target, x, y)
+    japi.DzFrameClearAllPoints(target)
+    japi.DzFrameSetAbsolutePoint(target, module.POINT_BOTTOMRIGHT, x, y)
+end
+
+local function park_tip()
+    local target = module.get_tooltip()
+    if not target then return end
+    local tip = {target = target}
+    if type(japi.DzFrameClearAllPoints) == "function" and type(japi.DzFrameSetAbsolutePoint) == "function" then
+        local x, y = module.get_point(target, module.POINT_BOTTOMRIGHT)
+        x, y = normalize_x(x), normalize_y(y)
+        -- 1.27 没有锚点读取接口时使用命令栏提示的默认右下角。
+        tip.x = x and x > 0 and x <= 0.8 and x or 0.79
+        tip.y = y and y > 0 and y <= 0.6 and y or 0.16
+        tip.moved = pcall(anchor_tip, target, -1, -1)
+    end
+    if not tip.moved then
+        tip.faded = module.set_alpha(target, 0)
+        module.set_visible(target, false)
+    end
+    parked_tip = tip
+end
+
+--- 自绘面板接管命令栏提示。延迟渲染只能重试当前面板，不能抢回已交给其他面板的提示。
+function module.suspend_native_tooltip(owner, retry)
+    if retry and tooltip_owner ~= owner then return false end
+    tooltip_owner = owner
+    if not parked_tip then park_tip() end
+    return true
+end
+
+function module.release_native_tooltip(owner)
+    if tooltip_owner ~= owner then return end
+    local tip = parked_tip
+    tooltip_owner, parked_tip = nil, nil
+    if not tip or module.get_tooltip() ~= tip.target then return end
+    -- 先收起旧内容，再恢复位置。是否显示下一条提示完全由引擎决定。
+    module.set_visible(tip.target, false)
+    if tip.moved then pcall(anchor_tip, tip.target, tip.x, tip.y) end
+    if tip.faded then module.set_alpha(tip.target, 255) end
+end
+
 --- 设置节点的 Tooltip。
 --- KKWE/YDWE 的 DzFrameSetTooltip 可在 Warcraft III 1.27 中替换原生 Tooltip。
 ---@param target frame 触发 Tooltip 的节点
@@ -349,6 +515,7 @@ end
 --- 1.27 的原生 UI 没有 BlzFrameGetMouseFocus，KKAPI 通过 DzGetMouseFocus 提供同等能力。
 ---@return frame|nil target 当前鼠标命中的 Frame；接口缺失或没有命中时为空
 function module.get_mouse_focus()
+    refresh_japi()
     if type(japi) ~= "table" or type(japi.DzGetMouseFocus) ~= "function" then
         return nil
     end
@@ -357,6 +524,13 @@ function module.get_mouse_focus()
         return nil
     end
     return target
+end
+
+--- 仅由本地玩家读取。影响游戏状态前必须同步坐标。
+function module.mouse_terrain_position()
+    local api = refresh_japi()
+    if not api.DzGetMouseTerrainX or not api.DzGetMouseTerrainY then return nil end
+    return api.DzGetMouseTerrainX(), api.DzGetMouseTerrainY()
 end
 
 --- 设置节点相对锚点位置。
@@ -441,13 +615,14 @@ end
 --- 设置节点透明度。
 ---@param target frame 目标节点
 ---@param alpha integer 透明度，范围 0 到 255
----@return nil
+---@return boolean applied 是否成功调用透明度接口
 function module.set_alpha(target, alpha)
-    if target == nil or type(japi.DzFrameSetAlpha) ~= "function" then
-        return
+    refresh_japi()
+    if target == nil or type(japi) ~= "table" or type(japi.DzFrameSetAlpha) ~= "function" then
+        return false
     end
 
-    japi.DzFrameSetAlpha(target, alpha)
+    return pcall(japi.DzFrameSetAlpha, target, alpha)
 end
 
 --- 设置按钮可用状态。
@@ -496,6 +671,101 @@ function module.on_mouse_leave(target, callback)
     end
     local ok = pcall(japi.DzFrameSetScriptByCode, target, module.EVENT_MOUSE_LEAVE, callback, false)
     return ok
+end
+
+-- 技能和装备共用一块面板。只在本地采样焦点，原生按钮重绘产生的
+-- Enter / Leave 记录原生按钮，不能直接开关面板。
+local slots = {}
+local sampler, hint, sampled, visible, last_text
+local misses, age = 0, 0
+
+local function dismiss()
+    if not visible then return end
+    local kit = visible.kit
+    visible, last_text = nil, nil
+    kit:hide()
+    module.release_native_tooltip(kit)
+end
+
+local function sample_hover()
+    -- 1.27 的 DzGetMouseFocus 在技能图标上会返回另一个非零句柄。
+    -- 只有命中已注册的其他格位才能推翻 Enter，重绘中的短暂 Leave 由下方合并。
+    local slot = slots[module.get_mouse_focus()]
+    if slot and slot ~= hint then hint = nil end
+    slot = slot or hint
+    -- 允许重绘时短暂丢失一次焦点。命中下一个按钮时立即切换。
+    if not slot and visible and misses == 0 then
+        misses = 1
+        return
+    end
+    misses = 0
+    if not slot then
+        sampled = nil
+        return dismiss()
+    end
+    if sampled == slot then
+        age = age + 1
+        if age < 8 then return end
+    end
+    sampled, age = slot, 0
+    local text, layout = slot.read()
+    if not text then return dismiss() end
+    local kit = slot.kit
+    local same_kit = visible and visible.kit == kit
+    if not module.suspend_native_tooltip(kit, visible == slot) then
+        return dismiss()
+    end
+    if visible ~= slot or text ~= last_text then
+        kit:set_text(text, layout)
+    end
+    -- 两种 kit 共用同一根节点。切换时直接交接，避免中间帧露出原生框。
+    visible, last_text = slot, text
+    if not same_kit and not kit:show() then dismiss() end
+end
+
+function module.watch_hover(button, kit, read)
+    if slots[button] then return slots[button].kit == kit end
+    local slot = {kit = kit, read = read}
+    slots[button] = slot
+    if not sampler and async and async.loc and async.setInterval then
+        local ticket = {}
+        sampler = ticket
+        async.loc(function()
+            if sampler == ticket then ticket.timer = async.setInterval(2, sample_hover) end
+        end)
+    end
+    function slot.enter()
+        if slots[button] ~= slot then return end
+        hint = slot
+        if not sampler then sample_hover() end
+    end
+    function slot.leave()
+        if hint ~= slot then return end
+        hint = nil
+        if not sampler then misses = 1 sample_hover() end
+    end
+    module.on_mouse_enter(button, slot.enter)
+    module.on_mouse_leave(button, slot.leave)
+    return true
+end
+
+function module.hide_hover(kit)
+    if visible and visible.kit == kit then dismiss() end
+end
+
+function module.unwatch_hover(kit)
+    module.hide_hover(kit)
+    for button, slot in pairs(slots) do
+        if slot.kit == kit then
+            if sampled == slot then sampled = nil end
+            if hint == slot then hint = nil end
+            slots[button] = nil
+        end
+    end
+    if not next(slots) and sampler then
+        if sampler.timer then class.destroy(sampler.timer) end
+        sampler = nil
+    end
 end
 
 --- 销毁根节点及其子节点。

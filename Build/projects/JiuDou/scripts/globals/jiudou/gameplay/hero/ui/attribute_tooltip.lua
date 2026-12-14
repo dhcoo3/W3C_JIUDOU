@@ -50,7 +50,6 @@ local ATTRIBUTE_VALUE_NAMES = {
 
 local active_hero = nil
 local fallback_visible = false
-local native_tooltip_hidden = false
 local hooked_frames = {}
 local target_frames = {}
 local install_timer = nil
@@ -66,21 +65,6 @@ local function get_local_player_id()
         return nil
     end
     return jass.GetPlayerId(jass.GetLocalPlayer())
-end
-
-local function find_native_tooltip()
-    return frame.get_tooltip()
-end
-
-local function set_native_tooltip_hidden(hidden)
-    if native_tooltip_hidden == hidden then
-        return
-    end
-    local native_tooltip = find_native_tooltip()
-    if native_tooltip ~= nil then
-        frame.set_visible(native_tooltip, not hidden)
-    end
-    native_tooltip_hidden = hidden
 end
 
 local function count_lines(text)
@@ -99,11 +83,11 @@ end
 --- 生成单个合并属性 Tips；只在当前主属性下显示“主要属性”。
 ---@return string description 项目当前三维属性说明
 function module.build_description()
-    local lines = {"英雄属性：", ""}
+    local lines = {"|cfff6d48b英雄属性：|r", ""}
     for _, attribute_id in ipairs({"strength", "agility", "intelligence"}) do
-        table.insert(lines, ATTRIBUTE_NAMES[attribute_id] .. "：")
+        table.insert(lines, "|cfff6d48b" .. ATTRIBUTE_NAMES[attribute_id] .. "：|r")
         if is_primary(attribute_id) then
-            table.insert(lines, "- |cffffff00主要属性|r")
+            table.insert(lines, "- |cff83e4e7主要属性|r")
         end
         if attribute_id == "strength" then
             table.insert(lines, "- 每点增加25点最大生命")
@@ -126,8 +110,13 @@ local function ensure_frames()
     return true
 end
 
+local function custom_detail_visible()
+    local hud = UIKit("jiudou_hud_bottom")
+    return hud.is_visible and hud:is_visible()
+end
+
 local function update_native_attribute_values()
-    if active_hero == nil then
+    if active_hero == nil or custom_detail_visible() then
         return
     end
     local snapshot = hero_stats.get_snapshot(active_hero)
@@ -166,16 +155,17 @@ end
 local function hide_fallback()
     fallback_visible = false
     ui:hide()
-    set_native_tooltip_hidden(false)
+    frame.release_native_tooltip(ui)
 end
 
 local function show_fallback()
+    if custom_detail_visible() then return false end
     if not update_text() then
         return false
     end
-    set_native_tooltip_hidden(true)
+    frame.suspend_native_tooltip(ui)
     if not ui:show() then
-        set_native_tooltip_hidden(false)
+        frame.release_native_tooltip(ui)
         return false
     end
     fallback_visible = true
@@ -237,6 +227,10 @@ end
 
 local function poll_hover()
     if not installed then
+        return
+    end
+    if custom_detail_visible() then
+        if fallback_visible then hide_fallback() end
         return
     end
     local focus = frame.get_mouse_focus()

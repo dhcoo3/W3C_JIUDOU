@@ -38,7 +38,7 @@ function module.start(on_message)
         callback(platform_sync.get_sync_data() or "", sender_id)
     end)
     if not platform_sync.register_sync_data(trigger, PREFIX, false) then
-        trigger = nil
+        module.stop()
         return false
     end
     return true
@@ -61,7 +61,6 @@ end
 function module.broadcast(message)
     if platform_sync.is_available() then
         platform_sync.send_sync_data(PREFIX, message)
-        if module.is_host() and callback ~= nil then callback(message, 0) end
         return true
     end
     if callback ~= nil then callback(message, module.get_local_player_id()) end

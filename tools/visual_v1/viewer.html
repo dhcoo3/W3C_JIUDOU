@@ -1,0 +1,109 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>九斗 · 林间逐日</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#e3eee9;background:radial-gradient(ellipse at 20% 0,#133239,#081317 60%);font:15px/1.6 "Microsoft YaHei",sans-serif;min-height:100vh}
+main{max-width:1190px;padding:3vh 22px;margin:auto}h1{font:600 32px SimSun,serif;letter-spacing:4px;margin:12px 0 16px}small,aside b{color:#e9be78;letter-spacing:2px;font-size:12px}section{display:grid;grid-template-columns:minmax(320px,1fr) 285px;gap:20px}
+article,aside{border:1px solid #395453;background:#0b1a1e;padding:14px;border-radius:6px}canvas{display:block;width:100%;touch-action:none;cursor:grab;background:#0b191e}canvas:active{cursor:grabbing}
+aside label{display:block;color:#a7c3bf;margin:13px 0 3px}input{width:100%;accent-color:#e8b064;cursor:pointer}button,select{border:1px solid #516967;border-radius:4px;padding:8px;background:#10272c;color:#dcf2f0;font:inherit;cursor:pointer}button:hover,select:hover{border-color:#f4bd76}select{width:100%}button:disabled,input:disabled{opacity:.35;cursor:default}
+nav{display:flex;align-items:center;gap:10px;margin-top:12px}nav span{margin-left:auto;color:#b0d3d1;font:14px Consolas}nav select{width:auto}
+p{color:#9ebaba;font-size:14px}#caption{margin:0 0 8px;display:flex;justify-content:space-between;color:#edcc98}#detail{font-size:14px;color:#9abdbb;font-family:Consolas}
+#play{background:#f1c684;color:#122224;min-width:66px}aside{padding:20px}aside button{width:48%;margin-top:15px}
+@media(max-width:800px){main{padding:14px}section{display:flex;flex-direction:column}nav{flex-wrap:wrap}aside{padding-top:8px}}
+</style>
+<main><small>JIU DOU　 /　VISUAL STUDY　01　　·　　MDX 800</small><h1>九斗 · 林间逐日</h1>
+<section><article><div id="caption"><strong id="title">暗林交锋</strong><span id="detail"></span></div>
+<canvas id="screen" width="768" height="512"></canvas>
+<input aria-label="时间轴" id="time" type="range" min="0" max="10000" value="0">
+<nav><button id="play">暂停</button><button id="step">下一帧</button><select id="speed" aria-label="速度"><option value=".25">¼ 速</option><option value=".5">½ 速</option><option selected value="1">原速</option></select><span id="clock"></span></nav>
+</article><aside><b>样板鉴赏</b>
+<label for="model">场景与模型</label><select id="model"></select>
+<label for="action">动作</label><select id="action"></select>
+<label for="yaw">旋转</label><input id="yaw" type="range" min="-180" max="180" value="-46">
+<label for="tilt">俯视角度</label><input id="tilt" type="range" min="-5" max="90" value="15">
+<label for="zoom">缩放</label><input id="zoom" type="range" min="45" max="210" value="100">
+<button id="snow">切换雪地</button> <button id="reset">重置镜头</button>
+<p>选择后羿或狼王，拖动模型查看各个角度。选择冰雷、预警或旧版资源可比较亮度和轮廓。</p>
+</aside></section>
+<p>本页内嵌地图模型和贴图，使用离线软渲染。合成战斗按展示节奏编排，原生地表与树木用近似色块表示。播放速度、光照及特效叠加不代表客户端表现。</p></main>
+<script>
+/*engine*/
+const $=id=>document.getElementById(id)
+const controls=['yaw','tilt','zoom'].map($),target=$('screen'),ctx=target.getContext('2d')
+const model=$('model'),action=$('action'),bar=$('time'),decode=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0))
+const textures={},models={},ground=decode(soil)
+for(const [name,data] of Object.entries(assets)){
+ if(name.endsWith('.blp'))textures[name]=blp(decode(data))
+ else models[name]=binary(decode(data))
+}
+model.add(new Option('合成战斗 · 暗林交锋','battle'))
+for(const [id,name] of Object.entries(labels))model.add(new Option(name,id))
+const stages=[[0,'狼王登场'],[1100,'Q · 贯日箭'],[2300,'W · 连珠追日'],[3360,'E · 金乌灼痕'],[3950,'冲锋预警'],[5700,'狼魂扑击'],[6400,'R · 射日与落锤'],[8400,'九曜终击'],[9200,'极寒霜袭'],[11000,'觉醒 · 九日凌空']]
+let snow=false,running=true,t=0,last=0,duration=12800,dirty=true,drag=null
+function reset(){
+ const m=models[model.value],hero=m&&/^jdv_(moon|sun)$/.test(m.name)
+ controls.forEach(c=>c.disabled=!m)
+ $('reset').disabled=!m
+ $('yaw').value=m?.camera?-19:hero?(m.name==='jdv_sun'?-47:-65):-90
+ $('tilt').value=m?.camera?9:hero?12:49
+ $('zoom').value=model.value==='jdv_spirit'?54:100
+ dirty=true
+}
+function select(){
+ const m=models[model.value]
+ action.length=0
+ if(m){
+  m.seq.forEach(([s],i)=>action.add(new Option(s,i)))
+  let flash=/^jdv_(ascend|bolt|burst|dust|eclipse|fall|howl|return|rime|spark|spirit|sunrise|trace)$|^jd_.*_hit$/.test(model.value)
+  action.selectedIndex=flash?2:m.seq[0][0]==='Birth'?1:0
+  $('detail').textContent=m.geo.reduce((s,g)=>s+g.ids.length/3,0)+' △'
+ }else{
+  action.add(new Option('完整演出','-1'))
+  for(let [i,[a,name]] of stages.entries())action.add(new Option(name,i))
+  $('detail').textContent='OFFLINE  /  12.8 S'
+ }
+ reset();change()
+}
+function change(){
+ const m=models[model.value]
+ if(m){const seq=m.seq[action.selectedIndex];t=0;duration=seq[2]-seq[1]}
+ else{t=action.selectedIndex?stages[action.selectedIndex-1][0]:0;duration=12800}
+ dirty=true
+}
+function repaint(){
+ const m=models[model.value],W=768,H=512
+ let pixels
+ if(!m){
+  $('title').textContent=stages.filter(s=>s[0]<=t).pop()[1]
+  pixels=combat(t,models,textures,ground,snow)
+ }else{
+  $('title').textContent=labels[model.value]
+  pixels=frame(m,textures,m.seq[action.selectedIndex][1]+t,W,H,$('yaw').value*Math.PI/180,$('tilt').value*Math.PI/180,snow,$('zoom').value/100)
+ }
+ ctx.putImageData(new ImageData(pixels,W,H),0,0)
+ bar.value=Math.round(t*10000/duration)
+ $('clock').textContent=(t/1000).toFixed(2)+' / '+(duration/1000).toFixed(2)+' s'
+}
+function toggle(on){running=on;$('play').textContent=running?'暂停':'播放';dirty=true}
+$('play').onclick=()=>toggle(!running)
+$('step').onclick=()=>{toggle(false);t=(t+1000/30)%duration}
+bar.oninput=()=>{toggle(false);t=bar.value*duration/10000}
+$('snow').onclick=()=>{snow=!snow;$('snow').textContent=snow?'切换暗林':'切换雪地';dirty=true}
+$('reset').onclick=reset
+model.onchange=select;action.onchange=change
+controls.forEach(c=>c.oninput=()=>dirty=true)
+target.onpointerdown=e=>{target.setPointerCapture(e.pointerId);drag=[e.clientX,e.clientY,+$('yaw').value,+$('tilt').value]}
+target.onpointermove=e=>{
+ if(!drag||!models[model.value])return
+ $('yaw').value=((drag[2]+e.clientX-drag[0]+900)%360)-180
+ $('tilt').value=drag[3]+.5*(e.clientY-drag[1]);dirty=true
+}
+target.onlostpointercapture=()=>drag=null
+function loop(now){
+ if(dirty||running&&now-last>=32){
+  if(running&&!dirty)t=(t+Math.min(100,now-last)*$('speed').value)%duration
+  repaint();dirty=false;last=now
+ }
+ requestAnimationFrame(loop)
+}
+select();requestAnimationFrame(loop)
+</script></html>

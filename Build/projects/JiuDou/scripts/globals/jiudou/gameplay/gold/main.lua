@@ -108,14 +108,28 @@ local function parse_integer(value)
     return number
 end
 
-local function apply_sync_balance(event_id, player_id, amount, new_balance, x, y)
+-- 只记录已写入的余额差，避免把待回执、重复包或超出上限的奖励计作收入。
+local function change_balance(player_id, current, balance, reason)
+    if not set_native_gold(player_id, balance) then return false end
+    if events and events.emit then
+        local delta = get_native_gold(player_id) - current
+        if delta ~= 0 then
+            events.emit("pve.gold", {playerId = player_id, delta = delta, reason = reason or "adjust"})
+        end
+    end
+    return true
+end
+
+local function apply_sync_balance(event_id, player_id, amount, spending, x, y, reason)
     if event_id <= last_applied_event_id or not valid_player_id(player_id) or amount < 0 then
         return false
     end
-    new_balance = clamp_gold(new_balance)
+    -- 交易和原生商店可在发送、接收之间扣费。收到回执后以本帧余额为准。
+    local current = get_native_gold(player_id)
+    local new_balance = current + (spending and -amount or amount)
     if new_balance < 0 then return false end
     last_applied_event_id = event_id
-    local applied = set_native_gold(player_id, new_balance)
+    local applied = change_balance(player_id, current, new_balance, reason)
     if applied and x ~= nil and y ~= nil then
         damage_numbers.show_gold(x, y, amount)
     end
@@ -127,21 +141,22 @@ local function on_sync_message(message, sender_id)
     if (parts[1] ~= "GOLD_AWARD" and parts[1] ~= "GOLD_SPEND") or parts[2] ~= tostring(sync.get_version()) then
         return
     end
-    if sender_id ~= nil and sender_id ~= HOST_PLAYER_ID then
+    if sender_id ~= HOST_PLAYER_ID then
         return
     end
     local event_id = parse_integer(parts[3])
     local player_id = parse_integer(parts[4])
     local amount = parse_integer(parts[5])
     local new_balance = parse_integer(parts[6])
-    if event_id == nil or player_id == nil or amount == nil or new_balance == nil
+    if event_id == nil or player_id == nil or not active_players[player_id] or amount == nil or new_balance == nil
         or event_id <= 0 or amount < 0 or new_balance < 0 then
         return
     end
-    apply_sync_balance(event_id, player_id, amount, new_balance, tonumber(parts[7]), tonumber(parts[8]))
+    apply_sync_balance(event_id, player_id, amount, parts[1] == "GOLD_SPEND",
+        tonumber(parts[7]), tonumber(parts[8]), parts[9] or parts[1])
 end
 
-local function broadcast_balance(kind, player_id, amount, new_balance, x, y)
+local function broadcast_balance(kind, player_id, amount, new_balance, x, y, reason)
     next_event_id = next_event_id + 1
     local message = table.concat({
         kind,
@@ -152,6 +167,7 @@ local function broadcast_balance(kind, player_id, amount, new_balance, x, y)
         tostring(new_balance),
         x ~= nil and tostring(math.floor(x)) or "-",
         y ~= nil and tostring(math.floor(y)) or "-",
+        tostring(reason or kind):gsub("[|\r\n]", "_"):sub(1, 60),
     }, "|")
     return sync.broadcast(message)
 end
@@ -174,7 +190,7 @@ local function on_damage_report(report)
     info.recordedDamage = info.recordedDamage + effective_damage
 end
 
-local function issue_award(player_id, raw_amount, kind, x, y)
+local function issue_award(player_id, raw_amount, kind, x, y, reason)
     if not valid_player_id(player_id) or raw_amount <= 0 then return false end
     local amount = formula.apply_bonus(raw_amount, get_bonus(player_id), config.settings.maxGoldDropBonusPercent)
     if amount <= 0 then return false end
@@ -182,7 +198,7 @@ local function issue_award(player_id, raw_amount, kind, x, y)
     local new_balance = clamp_gold(current + amount)
     local actual_amount = new_balance - current
     if actual_amount <= 0 then return false end
-    return broadcast_balance(kind or "GOLD_AWARD", player_id, actual_amount, new_balance, x, y)
+    return broadcast_balance(kind or "GOLD_AWARD", player_id, actual_amount, new_balance, x, y, reason)
 end
 
 local function settle_monster(info, dying_unit)
@@ -206,8 +222,9 @@ local function settle_monster(info, dying_unit)
         end
     end
 
+    local kind = units[info.rawcode].baseUnitId == "G0M1" and "special_gold" or info.kind
     for player_id, amount in pairs(awards) do
-        issue_award(player_id, amount, "GOLD_AWARD", x, y)
+        issue_award(player_id, amount, "GOLD_AWARD", x, y, "monster." .. kind)
     end
 end
 
@@ -254,6 +271,15 @@ function module.get(player_id)
     return get_native_gold(player_id)
 end
 
+--- 仅在所有客户端共同执行的同步回调中调用。失败时不改变余额。
+function module.adjust_sync(player_id, delta, reason)
+    if not started or not active_players[player_id] or not is_integer(delta) or delta == 0 then return false end
+    local current = get_native_gold(player_id)
+    local balance = current + delta
+    if clamp_gold(balance) ~= balance then return false end
+    return change_balance(player_id, current, balance, reason)
+end
+
 function module.get_local()
     return module.get(sync.get_local_player_id())
 end
@@ -285,7 +311,7 @@ function module.add(player_id, amount, reason)
     if not started or not sync.is_host() or not valid_player_id(player_id) or not is_integer(amount) or amount <= 0 then
         return false
     end
-    return issue_award(player_id, amount, "GOLD_AWARD")
+    return issue_award(player_id, amount, "GOLD_AWARD", nil, nil, reason)
 end
 
 --- 房主尝试扣除原生金币；未来神秘商店可复用。
@@ -295,13 +321,14 @@ function module.try_spend(player_id, amount, reason)
     end
     local current = get_native_gold(player_id)
     if current < amount then return false end
-    return broadcast_balance("GOLD_SPEND", player_id, amount, current - amount)
+    return broadcast_balance("GOLD_SPEND", player_id, amount, current - amount, nil, nil, reason)
 end
 
 function module.start(selection, hero_results)
     if started then return false end
     runtime_scope = lifecycle and lifecycle.acquire("gold.main", function()
         started, sync_available, death_trigger = false, false, nil
+        sync.stop()
         active_players, hero_players, gold_bonus_by_player = {}, {}, {}
     end) or nil
     local difficulty, message = monster_config.create_difficulty(selection)
@@ -357,7 +384,8 @@ function module.start(selection, hero_results)
     jass.TriggerRegisterPlayerUnitEvent(death_trigger, jass.Player(NEUTRAL_HOSTILE_PLAYER_ID), jass.EVENT_PLAYER_UNIT_DEATH, nil)
     jass.TriggerAddAction(death_trigger, on_unit_death)
     if events ~= nil and type(events.on) == "function" then
-        events.on("combat.damage", on_damage_report, 0)
+        local listener = events.on("combat.damage", on_damage_report, 0)
+        if runtime_scope then runtime_scope:own(function() events.off(listener) end) end
     else
         damage_service.subscribe(on_damage_report)
     end

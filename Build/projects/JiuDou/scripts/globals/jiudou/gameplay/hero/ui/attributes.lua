@@ -18,11 +18,6 @@ local module = {}
 
 local TAB_KEY = 9
 local KEY_DOWN = 1
-local PROJECTION_LIMITS = {
-    hidden_attack = 9999,
-    hidden_health = 99999,
-    hidden_armor = 9999,
-}
 
 local active_hero = nil
 local hotkey_trigger = nil
@@ -44,6 +39,7 @@ local function ordered_definitions()
             group = definition.group,
             name = definition.name,
             displayOrder = definition.displayOrder,
+            displayFormat = definition.displayFormat,
             projection = definition.projection,
         })
     end
@@ -59,6 +55,11 @@ local function format_value(definition, value)
         or definition.projection == "hero_agility"
         or definition.projection == "hero_intelligence" then
         return tostring(value)
+    end
+    if definition.attributeId == "mana_regen" then return tostring(value) .. " 点/秒" end
+    if definition.projection == "derived_primary_total" or definition.projection == "runtime_stat" then
+        local suffix = definition.displayFormat == "percent" and "%" or ""
+        return tostring(value) .. suffix
     end
     if definition.projection == "derived_attack_speed_percent" then
         return tostring(math.max(1, value)) .. "%"
@@ -82,11 +83,9 @@ local function is_primary_attribute(definition)
         or definition.projection == "hero_intelligence"
 end
 
-local function format_projection_limit(definition, value)
-    local projection = definition.projection
-    local limit = PROJECTION_LIMITS[projection]
-    if limit ~= nil and math.abs(math.floor(tonumber(value) or 0)) >= limit then
-        return " |cffff8080（投影已限制）|r"
+local function format_projection_limit(definition)
+    if hero_stats.is_projection_limited(active_hero, definition.attributeId) then
+        return " |cffffad72（投影已限制）|r"
     end
     return ""
 end
@@ -94,7 +93,7 @@ end
 local function format_growth(definition, growth)
     if not is_primary_attribute(definition) then return "" end
     growth = math.floor(tonumber(growth) or 0)
-    return string.format(" |cffc0c0c0（成长 %s）|r", growth >= 0 and "+" .. tostring(growth) or tostring(growth))
+    return string.format(" |cffb3c8c1（成长 %s）|r", growth >= 0 and "+" .. tostring(growth) or tostring(growth))
 end
 
 local function format_gold_bonus(value)
@@ -103,35 +102,38 @@ local function format_gold_bonus(value)
 end
 
 local function get_skill_damage_bonus_percent(hero)
-    local intelligence_bonus = hero_stats.get_skill_damage_bonus_percent(hero)
+    local attribute_bonus = hero_stats.get_skill_damage_bonus_percent(hero)
     local state = rogue_state.get_by_hero(hero)
     local common_bonus = state and state.common and state.common.skill_damage_percent or 0
-    return math.max(0, math.floor(intelligence_bonus + (tonumber(common_bonus) or 0)))
+    return math.max(0, math.floor(attribute_bonus + (tonumber(common_bonus) or 0)))
 end
 
 local function format_snapshot(snapshot, growth, gold_bonus, experience_snapshot, skill_damage_bonus, special_chances)
     local lines = {}
     local previous_group = nil
+    local economy = {}
     for _, definition in ipairs(ordered_definitions()) do
-        if definition.group ~= previous_group then
-            if previous_group ~= nil then table.insert(lines, "") end
-            table.insert(lines, "|cffffcc00" .. tostring(definition.group) .. "|r")
-            previous_group = definition.group
+        if definition.group == "经济属性" then
+            economy[#economy + 1] = string.format("%s：|cff83e4e7%s|r", definition.name,
+                format_gold_bonus(snapshot[definition.attributeId]))
+        else
+            if definition.group ~= previous_group then
+                if previous_group ~= nil then table.insert(lines, "") end
+                table.insert(lines, "|cfff6d48b" .. tostring(definition.group) .. "|r")
+                previous_group = definition.group
+            end
+            table.insert(lines, string.format(
+                "%s：|cff83e4e7%s|r%s",
+                tostring(definition.name),
+                format_value(definition, definition.attributeId == "skill_damage_percent"
+                    and skill_damage_bonus or snapshot[definition.attributeId]),
+                format_growth(definition, growth[definition.attributeId])
+                .. format_projection_limit(definition)
+            ))
         end
-        table.insert(lines, string.format(
-            "%s：|cff80ff80%s|r%s",
-            tostring(definition.name),
-            format_value(definition, snapshot[definition.attributeId]),
-            format_growth(definition, growth[definition.attributeId])
-            .. format_projection_limit(definition, snapshot[definition.attributeId])
-        ))
     end
-    table.insert(lines, string.format(
-        "技能增幅：|cff80ff80+%d%%|r",
-        math.max(0, math.floor(tonumber(skill_damage_bonus) or 0))
-    ))
     table.insert(lines, "")
-    table.insert(lines, "|cffffcc00成长属性|r")
+    table.insert(lines, "|cfff6d48b成长属性|r")
     local experience_level = math.floor(tonumber(experience_snapshot and experience_snapshot.level) or 1)
     local experience_max_level = math.max(1, math.floor(tonumber(experience_snapshot and experience_snapshot.maxLevel) or 25))
     local current_exp = math.max(0, math.floor(tonumber(experience_snapshot and experience_snapshot.currentExp) or 0))
@@ -140,32 +142,33 @@ local function format_snapshot(snapshot, growth, gold_bonus, experience_snapshot
         and string.format("%d / %d", current_exp, next_level_exp)
         or "已满级"
     table.insert(lines, string.format(
-        "等级：|cff80ff80Lv.%d / %d|r",
+        "等级：|cff83e4e7Lv.%d / %d|r",
         experience_level,
         experience_max_level
     ))
-    table.insert(lines, string.format("经验：|cff80ff80%s|r", exp_text))
+    table.insert(lines, string.format("经验：|cff83e4e7%s|r", exp_text))
     table.insert(lines, string.format(
-        "经验加成：|cff80ff80+%d%%|r",
+        "经验加成：|cff83e4e7+%d%%|r",
         math.max(0, math.floor(tonumber(experience_snapshot and experience_snapshot.bonusPercent) or 0))
     ))
     table.insert(lines, "")
-    table.insert(lines, "|cffffcc00经济属性|r")
+    table.insert(lines, "|cfff6d48b经济属性|r")
     table.insert(lines, string.format(
-        "金币掉落加成：|cff80ff80%s|r",
+        "金币掉落加成：|cff83e4e7%s|r",
         format_gold_bonus(gold_bonus)
     ))
+    for _, line in ipairs(economy) do table.insert(lines, line) end
     table.insert(lines, string.format(
-        "特殊怪生成概率加成：|cff80ff80+%d%%|r",
+        "特殊怪生成概率加成：|cff83e4e7+%d%%|r",
         math.max(0, math.floor(tonumber(special_chances and special_chances.bonusPercent) or 0))
     ))
     table.insert(lines, string.format(
-        "普通怪召唤：金币怪 |cff80ff80%d%%|r / 经验怪 |cff80ff80%d%%|r",
+        "普通怪召唤：金币怪 |cff83e4e7%d%%|r / 经验怪 |cff83e4e7%d%%|r",
         math.max(0, math.floor(tonumber(special_chances and special_chances.normalGoldPercent) or 10)),
         math.max(0, math.floor(tonumber(special_chances and special_chances.normalExperiencePercent) or 10))
     ))
     table.insert(lines, string.format(
-        "精英怪召唤：金币怪 |cff80ff80%d%%|r",
+        "精英怪召唤：金币怪 |cff83e4e7%d%%|r",
         math.max(0, math.floor(tonumber(special_chances and special_chances.eliteGoldPercent) or 50))
     ))
     return table.concat(lines, "|n")
@@ -227,7 +230,7 @@ local function register_tab_hotkey()
     local callback = function() module.toggle() end
     local registered = input.register_key(hotkey_trigger, TAB_KEY, callback, "JiuDouHeroAttributesHotkey")
     if not registered then
-        print("属性面板快捷键注册失败：TAB 的 DzTriggerRegisterKeyEvent 接口不可用，可点击左上角属性按钮")
+        print("属性面板快捷键注册失败：TAB 的 DzTriggerRegisterKeyEvent 接口不可用，可点击小地图上方的属性按钮")
         return false
     end
     print("属性面板快捷键已注册：TAB")

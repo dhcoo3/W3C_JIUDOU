@@ -90,6 +90,11 @@ local function on_unit_death()
     if slot == nil then return end
     slot_by_unit[unit_handle] = nil
     slot.unit = nil
+    local killer = jass.GetKillingUnit()
+    if killer and jass.GetOwningPlayer(killer) == jass.Player(player_id) then
+        JiuDou.core.events.emit("training.dummy_death", {playerId = player_id, rawcode = EXPERIENCE_RAWCODE})
+    end
+    JiuDou.module("gameplay.combat.damage").unregister_target(unit_handle)
     damage_numbers.unregister_recovery_target(unit_handle)
     timer_service.after(RESPAWN_DELAY, function()
         if started and slot.unit == nil then
@@ -148,6 +153,23 @@ local function on_gm_command(sync_data)
         end
         return
     end
+    if action == "set_stat" then
+        local name, raw = tostring(data[2] or ""):match("^%s*(%S+)%s+([+-]?%d+)%s*$")
+        local value = tonumber(raw)
+        for id, definition in pairs(JiuDou.config.attributes.attributes) do
+            if definition.projection == "runtime_stat" and (name == id or name == definition.name)
+                and value and math.abs(value) <= 9999999 then
+                local values = hero_stats.get_source(hero, "training.gm.attributes")
+                values[id] = value
+                if hero_stats.set_source(hero, "training.gm.attributes", values) then
+                    status(definition.name .. "来源值 " .. value .. "，当前 " .. hero_stats.get_stat(hero, id))
+                end
+                return
+            end
+        end
+        status("格式示例：普攻暴击率 100；输入 0 撤销该项加成")
+        return
+    end
     local amount = parse_amount(tostring(data[2] or ""))
     if amount == nil then
         status("请输入 1 - 9,999,999 的整数")
@@ -197,6 +219,7 @@ local function clear_runtime()
         end
     end
     slots, slot_by_unit = {}, {}
+    if hero ~= nil then hero_stats.clear_source(hero, "training.gm.attributes") end
     if hero ~= nil then hero_stats.clear_source(hero, "training.gm.attack") end
     if hero ~= nil then hero_stats.clear_source(hero, "training.gm.attack_speed") end
     started, scope, hero, player_id, attack_bonus, attack_speed_bonus, death_trigger =

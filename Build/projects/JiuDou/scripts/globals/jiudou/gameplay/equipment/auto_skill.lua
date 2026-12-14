@@ -1,5 +1,5 @@
 --- 自动技能和战斗事件分发器。
---- 首版只使用定时、攻击、攻击命中和击杀事件，不依赖不稳定的受伤事件。
+--- 命中效果只响应战斗服务确认的原生普攻，击杀回复按英雄和技能共享冷却。
 local jass = J.Common
 local config = JiuDou.config.equipment
 local instance = JiuDou.module("gameplay.equipment.instance")
@@ -17,7 +17,6 @@ local module = {}
 local heroes = {}
 local states = {}
 local interval_timer = nil
-local attack_trigger = nil
 local death_trigger = nil
 local now = 0
 local event_sequence = 0
@@ -25,7 +24,6 @@ local warned_damage = false
 local runtime_scope = nil
 
 local TICK = 0.25
-local NEUTRAL_HOSTILE_PLAYER_ID = 12
 
 local function is_alive(unit_handle)
     return unit_handle ~= nil and type(jass.GetWidgetLife) == "function" and jass.GetWidgetLife(unit_handle) > 0.405
@@ -66,14 +64,6 @@ local function scaled_damage(hero, equipment, row)
     return skill_damage.calculate(hero, row.damageAttribute or "primary", multiplier_tenth, percent)
 end
 
-local function heal(hero, percent)
-    recovery.apply_percent(hero, percent)
-end
-
-local function heal_fixed(hero, multiplier_tenth)
-    recovery.apply_fixed(hero, recovery.calculate_fixed(hero, multiplier_tenth, get_common_value(hero, "recovery_percent")))
-end
-
 local function can_damage(hero, target)
     if not is_alive(target) or type(jass.IsUnitEnemy) ~= "function" then
         return false
@@ -81,17 +71,17 @@ local function can_damage(hero, target)
     return jass.IsUnitEnemy(target, jass.GetOwningPlayer(hero))
 end
 
-local function damage(hero, target, amount)
+local function damage(hero, target, amount, origin)
     if not can_damage(hero, target) then
         return
     end
-    if not damage_service.deal(hero, target, amount, jass.DAMAGE_TYPE_MAGIC) and not warned_damage then
+    if not damage_service.deal(hero, target, amount, jass.DAMAGE_TYPE_MAGIC, origin) and not warned_damage then
         warned_damage = true
         print("装备自动技能伤害执行失败：当前运行时缺少兼容的 UnitDamageTarget 参数")
     end
 end
 
-local function area_damage(hero, radius, amount)
+local function area_damage(hero, radius, amount, origin)
     if type(jass.CreateGroup) ~= "function" or type(jass.GroupEnumUnitsInRange) ~= "function"
         or type(jass.ForGroup) ~= "function" or type(jass.GetEnumUnit) ~= "function" then
         return
@@ -99,7 +89,7 @@ local function area_damage(hero, radius, amount)
     local group = jass.CreateGroup()
     jass.GroupEnumUnitsInRange(group, jass.GetUnitX(hero), jass.GetUnitY(hero), radius, nil)
     jass.ForGroup(group, function()
-        damage(hero, jass.GetEnumUnit(), amount)
+        damage(hero, jass.GetEnumUnit(), amount, origin)
     end)
     if type(jass.DestroyGroup) == "function" then
         jass.DestroyGroup(group)
@@ -107,36 +97,22 @@ local function area_damage(hero, radius, amount)
 end
 
 local function execute(hero, equipment, row, target)
+    local origin = "equipment." .. (row.sourceId or row.rawcode)
     if row.handler == "heal_percent" then
-        heal(hero, tonumber(row.param2) or tonumber(row.param1) or 0)
+        recovery.apply_percent(hero, tonumber(row.param2) or tonumber(row.param1) or 0, origin)
     elseif row.handler == "heal_primary" then
-        heal_fixed(hero, tonumber(row.healMultiplierTenth) or tonumber(row.param1) or 0)
-    elseif row.handler == "single_damage" then
-        damage(hero, target, scaled_damage(hero, equipment, row))
-    elseif row.handler == "area_damage" then
-        area_damage(hero, tonumber(row.radius) or 0, scaled_damage(hero, equipment, row))
+        local multiplier = tonumber(row.healMultiplierTenth) or tonumber(row.param1) or 0
+        local amount = recovery.calculate_fixed(hero, multiplier, get_common_value(hero, "recovery_percent"))
+        recovery.apply_fixed(hero, amount, origin)
+    elseif equipment and row.handler == "single_damage" then
+        damage(hero, target, scaled_damage(hero, equipment, row), origin)
+    elseif equipment and row.handler == "area_damage" then
+        area_damage(hero, tonumber(row.radius) or 0, scaled_damage(hero, equipment, row), origin)
     end
 end
 
 local function execute_effect(hero, effect, target)
-    local equipment = instance.get_by_uid(effect.uid)
-    local row = {
-        handler = effect.handler,
-        param1 = effect.param1,
-        param2 = effect.param2,
-        radius = effect.radius or 0,
-        damageAttribute = effect.damageAttribute,
-        damageMultiplierBaseTenth = effect.damageMultiplierBaseTenth,
-        damageMultiplierPerLevelTenth = effect.damageMultiplierPerLevelTenth,
-        healMultiplierTenth = effect.healMultiplierTenth,
-    }
-    if equipment ~= nil then
-        execute(hero, equipment, row, target)
-    elseif effect.handler == "heal_percent" then
-        heal(hero, tonumber(effect.param2) or tonumber(effect.param1) or 0)
-    elseif effect.handler == "heal_primary" then
-        heal_fixed(hero, tonumber(effect.healMultiplierTenth) or tonumber(effect.param1) or 0)
-    end
+    execute(hero, instance.get_by_uid(effect.uid), effect, target)
 end
 
 local function trigger_equipment_event(hero, event_type, target)
@@ -151,23 +127,25 @@ local function trigger_equipment_event(hero, event_type, target)
         if equipment.autoSkillId ~= nil then
             local row = config.autoSkills[equipment.autoSkillId]
             if row ~= nil and row.eventType == event_type then
-                local cooldown_key = "auto:" .. tostring(equipment.uid)
+                local cooldown_key = event_type == "on_kill" and ("auto:" .. equipment.autoSkillId)
+                    or ("auto:" .. equipment.uid)
                 if now >= (state.cooldowns[cooldown_key] or 0) then
                     local roll_key = current_event * 100000 + equipment.uid
                     local generator = JiuDou.module("gameplay.equipment.generator")
                     if generator.roll_percent(roll_key, row.chance) then
-                        execute(hero, equipment, row, target)
                         state.cooldowns[cooldown_key] = now + math.max(0, tonumber(row.internalCooldown) or 0)
+                        execute(hero, equipment, row, target)
                     end
                 end
             end
         end
     end
     for _, effect in ipairs(passive.get_event_effects(equipments, event_type, current_event)) do
-        local cooldown_key = "passive:" .. tostring(effect.uid) .. ":" .. tostring(effect.sourceId)
+        local cooldown_key = event_type == "on_kill" and ("passive:" .. effect.sourceId)
+            or ("passive:" .. effect.uid .. ":" .. effect.sourceId)
         if now >= (state.cooldowns[cooldown_key] or 0) then
-            execute_effect(hero, effect, target)
             state.cooldowns[cooldown_key] = now + math.max(0, tonumber(effect.internalCooldown) or 0)
+            execute_effect(hero, effect, target)
         end
     end
 end
@@ -205,28 +183,20 @@ local function process_interval()
 end
 
 local function register_events(scope)
-    attack_trigger = jass.CreateTrigger()
     death_trigger = jass.CreateTrigger()
-    if scope ~= nil then
-        resource_api.trigger(scope, attack_trigger)
-        resource_api.trigger(scope, death_trigger)
-    end
+    resource_api.trigger(scope, death_trigger)
     for player_id = 0, 15 do
         local player_handle = jass.Player(player_id)
-        jass.TriggerRegisterPlayerUnitEvent(attack_trigger, player_handle, jass.EVENT_PLAYER_UNIT_ATTACKED, nil)
-        if player_id ~= NEUTRAL_HOSTILE_PLAYER_ID then
-            jass.TriggerRegisterPlayerUnitEvent(death_trigger, player_handle, jass.EVENT_PLAYER_UNIT_DEATH, nil)
-        end
+        jass.TriggerRegisterPlayerUnitEvent(death_trigger, player_handle, jass.EVENT_PLAYER_UNIT_DEATH, nil)
     end
-    jass.TriggerRegisterPlayerUnitEvent(death_trigger, jass.Player(NEUTRAL_HOSTILE_PLAYER_ID), jass.EVENT_PLAYER_UNIT_DEATH, nil)
-    jass.TriggerAddAction(attack_trigger, function()
-        local attacker = type(jass.GetAttacker) == "function" and jass.GetAttacker() or nil
-        local target = type(jass.GetAttackedUnitBJ) == "function" and jass.GetAttackedUnitBJ() or jass.GetTriggerUnit()
-        if attacker ~= nil and states[attacker] ~= nil then
-            trigger_equipment_event(attacker, "on_attack", target)
-            trigger_equipment_event(attacker, "on_attack_hit", target)
+    local events = JiuDou.core.events
+    local token = events.on("combat.damage", function(report)
+        if report.kind == "native" and not report.synthetic and report.isBasicAttack
+            and not report.parent and report.amount > 0 and states[report.source] then
+            trigger_equipment_event(report.source, "on_attack_hit", report.target)
         end
     end)
+    scope:own(function() events.off(token) end)
     jass.TriggerAddAction(death_trigger, function()
         local killer = type(jass.GetKillingUnit) == "function" and jass.GetKillingUnit() or nil
         local dying = type(jass.GetDyingUnit) == "function" and jass.GetDyingUnit() or jass.GetTriggerUnit()
@@ -246,7 +216,7 @@ end
 ---@param hero_results HeroSelectionResult[] 英雄结果
 ---@return boolean started 是否启动成功
 function module.start(hero_results)
-    if interval_timer ~= nil then
+    if runtime_scope then
         return true
     end
     heroes = {}
@@ -258,9 +228,10 @@ function module.start(hero_results)
     end
     runtime_scope = lifecycle and lifecycle.acquire("equipment.auto_skill", function()
         heroes, states = {}, {}
-        interval_timer, attack_trigger, death_trigger = nil, nil, nil
+        interval_timer, death_trigger, runtime_scope = nil, nil, nil
         now, event_sequence, warned_damage = 0, 0, false
     end) or nil
+    if not runtime_scope then return false end
     register_events(runtime_scope)
     if timer_service ~= nil then
         interval_timer = timer_service.every(TICK, process_interval, runtime_scope)

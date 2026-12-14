@@ -24,7 +24,9 @@ end
 function module.set_count(value)
     count = math.max(0, math.min(max_count, math.floor(tonumber(value) or 0)))
     if started then
-        ui:set_text(string.format("|cffffcc00特殊怪：%d/%d|r", count, max_count))
+        if count == 0 then ui:hide() return end
+        ui:show()
+        ui:set_text(string.format("|cfff6d48b特殊怪|r  |cff83e4e7%d/%d|r", count, max_count))
     end
 end
 

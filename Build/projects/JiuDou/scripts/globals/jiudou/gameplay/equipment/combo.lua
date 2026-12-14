@@ -10,11 +10,12 @@ local function collect_sets(equipments)
         if equipment.comboSetId ~= nil and equipment.comboPieceId ~= nil then
             local set = sets[equipment.comboSetId]
             if set == nil then
-                set = {pieces = {}, rows = {}}
+                set = {pieces = {}, rows = {}, count = 0}
                 sets[equipment.comboSetId] = set
             end
             if not set.pieces[equipment.comboPieceId] then
                 set.pieces[equipment.comboPieceId] = true
+                set.count = set.count + 1
                 set.rows[equipment.comboPieceId] = config.combos[equipment.comboPieceId]
             end
         end
@@ -38,16 +39,19 @@ local function apply_handler(bonus, handler, value)
     end
 end
 
+--- 面板也需要显示未激活的第一件，沿用套装结算的去重规则。
+function module.piece_count(equipments, set_id)
+    local set = collect_sets(equipments)[set_id]
+    return set and set.count or 0
+end
+
 --- 获取当前激活的套装效果。
 ---@param equipments EquipmentInstance[] 当前物品栏装备
 ---@return table[] active 当前套装状态
 function module.get_active_sets(equipments)
     local active = {}
     for set_id, set in pairs(collect_sets(equipments)) do
-        local count = 0
-        for _ in pairs(set.pieces) do
-            count = count + 1
-        end
+        local count = set.count
         if count >= 2 then
             local representative = nil
             for _, row in pairs(set.rows) do

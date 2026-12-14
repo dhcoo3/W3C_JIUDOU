@@ -9,6 +9,12 @@ local mode_config = JiuDou.module("gameplay.runMode.config")
 
 local module = {}
 
+-- 一至九阶为 129% 至 201%。老兵沿用原有 25% 词缀，出生时合并投影一次。
+function module.elite_life(base, tier, veteran)
+    local hp = veteran and math.floor(base * 125 / 100) or base
+    return math.floor((hp * (120 + 9 * tier) + 50) / 100)
+end
+
 ---@class MonsterRegion
 ---@field name string 区域名称
 ---@field minX number 左边界
@@ -58,6 +64,7 @@ local module = {}
 ---@class MonsterSettings
 ---@field normalCountPerBlock integer 每个地图区域维持的普通怪数量
 ---@field normalRespawnSeconds number 普通怪死亡后的补充等待秒数
+---@field capturedAggroRadius number 普通 1 已占区域的普通怪主动索敌半径
 ---@field eliteRespawnSeconds number 精英死亡后的复活等待秒数
 ---@field bossSpawnIntervalSeconds number 相邻 Boss 的生成间隔秒数
 ---@field bossMinimapPingSeconds number Boss 出现时小地图提示持续秒数
@@ -77,8 +84,9 @@ local module = {}
 module.SETTINGS = {
     normalCountPerBlock = 50,
     normalRespawnSeconds = 2.0,
+    capturedAggroRadius = 1250,
     eliteRespawnSeconds = 20.0,
-    bossSpawnIntervalSeconds = 60.0,
+    bossSpawnIntervalSeconds = 180,
     bossMinimapPingSeconds = 5.0,
     bossAnnouncementSeconds = 8.0,
     -- 仅为获得天灾词缀的小怪显示；原生嗜血目标特效清晰且开销较低。
@@ -506,7 +514,7 @@ function module.create_difficulty(selection)
     local difficulty = {
         modeId = selection.modeId,
         level = selection.level,
-        variantIndex = (selection.modeId - 1) * 10 + selection.level,
+        variantIndex = mode_config.stage(selection),
     }
     module.current_difficulty = difficulty
     return difficulty, nil

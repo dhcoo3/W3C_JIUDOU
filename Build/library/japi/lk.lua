@@ -291,6 +291,14 @@ function japi.UIFocus()
     return japi._cursor.focusUI
 end
 
+-- 移出和隐藏都只交接一次焦点。等待接收焦点的按钮可能已经随窗口关闭。
+local function releaseUIFocus(whichUI)
+    if (japi._cursor.focusUI ~= whichUI) then return end
+    local nextFocus = japi._cursor.focusTo
+    japi._cursor.focusUI, japi._cursor.focusTo = nil, nil
+    if (nextFocus) then nextFocus(true) end
+end
+
 --- UI对象事件转鼠标处理
 ---@param whichUI UI 操作的UI对象
 ---@param evt string 事件种类
@@ -390,12 +398,7 @@ function japi.UIEvent2Mouse(whichUI, evt, ban)
                     whichUI._entering = nil
                 end
                 event.asyncRegister("mouse", eventKind.mouseMove, elKey, nil)
-                if (whichUI == japi._cursor.focusUI) then
-                    japi._cursor.focusUI = nil
-                    if (nil ~= japi._cursor.focusTo) then
-                        japi._cursor.focusTo()
-                    end
-                end
+                releaseUIFocus(whichUI)
             else
                 if (event.asyncHas("mouse", eventKind.mouseMove, elKey)) then
                     return
@@ -414,7 +417,8 @@ function japi.UIEvent2Mouse(whichUI, evt, ban)
                         end
                     end
                 end
-                _out = function()
+                _out = function(deferred)
+                    if (deferred and (u2m[elKey] <= 0 or not whichUI:isInside())) then return end
                     --- trigger enter event
                     event.asyncTrigger(whichUI, eventKind.uiEnter, { triggerPlayer = PlayerLocal() })
                     whichUI._entering = true
@@ -433,12 +437,8 @@ function japi.UIEvent2Mouse(whichUI, evt, ban)
                             end
                             event.asyncTrigger(whichUI, eventKind.uiLeave, evtData)
                             whichUI._entering = nil
-                            japi._cursor.focusUI = nil
                             event.asyncRegister("mouse", eventKind.mouseMove, elKey, _in)
-                            if (nil ~= japi._cursor.focusTo) then
-                                japi._cursor.focusTo()
-                                japi._cursor.focusTo = nil
-                            end
+                            releaseUIFocus(whichUI)
                         end
                     end)
                 end

@@ -9,13 +9,17 @@ local function ensure_banner()
         return banner
     end
     banner = UIBackdrop("jiudou_cataclysm:banner", UIGame)
-        :size(0.420, 0.210)
-        :relation(UI_ALIGN_CENTER, UIGame, UI_ALIGN_CENTER, 0.0, 0.170)
+        :adaptive(true):size(0.168, 0.037)
+        :relation(UI_ALIGN_CENTER, UIGame, UI_ALIGN_CENTER, 0.0, 0.225)
         :texture("cataclysm-title-v1")
+    UIText("jiudou_cataclysm:title", banner)
+        :relation(UI_ALIGN_CENTER, banner, UI_ALIGN_CENTER, 0, 0)
+        :fontSize(13):text("|cffFFCF8B天 灾 降 临|r")
     return banner
 end
 
 function ui:show()
+    UIKit("jiudou_combat"):show_boss_bar(false)
     ensure_banner():show(true)
     return true
 end
@@ -24,6 +28,7 @@ function ui:hide()
     if banner ~= nil then
         banner:show(false)
     end
+    UIKit("jiudou_combat"):show_boss_bar(true)
 end
 
 function ui:is_visible()

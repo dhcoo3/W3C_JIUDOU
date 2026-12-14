@@ -221,5 +221,11 @@ end
 
 function module.is_started() return started end
 
+function module.stop()
+    sync.stop()
+    started, sync_available, active_player_count = false, false, 0
+    active_players, bonus_by_player, sources_by_player, listeners = {}, {}, {}, {}
+end
+
 JiuDou.publish("gameplay.monster.special_spawn", module)
 return module

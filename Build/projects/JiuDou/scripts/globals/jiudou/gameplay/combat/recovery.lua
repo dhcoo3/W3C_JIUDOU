@@ -43,8 +43,10 @@ end
 
 ---@param hero unit
 ---@param amount integer
+---@param origin string|nil
+---@param source unit|nil 仅用于统计施疗者，不改变治疗公式
 ---@return boolean applied
-function module.apply_fixed(hero, amount)
+function module.apply_fixed(hero, amount, origin, source)
     if hero == nil or type(jass.GetUnitState) ~= "function" or jass.UNIT_STATE_MAX_LIFE == nil then
         return false
     end
@@ -52,28 +54,35 @@ function module.apply_fixed(hero, amount)
     if amount <= 0 then return false end
     local current = current_life(hero)
     local maximum = math.max(0, tonumber(jass.GetUnitState(hero, jass.UNIT_STATE_MAX_LIFE)) or 0)
-    if current == nil or maximum <= current then return false end
+    if current == nil then return false end
+    local events = JiuDou.core and JiuDou.core.events
+    if maximum <= current then
+        if events then events.emit("combat.heal", {target = hero, source = source, requested = amount, amount = 0, origin = origin}) end
+        return false
+    end
+    local seal = JiuDou.gameplay.seal
+    if seal and seal.main then amount=seal.main.restore(hero,amount,"heal",maximum-current) end
     local target = math.min(maximum, current + amount)
     if target <= current or not write_life(hero, target) then return false end
     local actual = current_life(hero)
+    if actual and events then
+        events.emit("combat.heal", {target = hero, source = source, requested = amount, amount = math.max(0, actual - current), origin = origin})
+    end
     return actual ~= nil and actual > current + 0.001
 end
 
 ---@param hero unit
 ---@param percent integer
+---@param origin string|nil
+---@param source unit|nil
 ---@return boolean applied
-function module.apply_percent(hero, percent)
+function module.apply_percent(hero, percent, origin, source)
     if hero == nil or type(jass.GetUnitState) ~= "function" or jass.UNIT_STATE_MAX_LIFE == nil then
         return false
     end
     local maximum = math.max(0, tonumber(jass.GetUnitState(hero, jass.UNIT_STATE_MAX_LIFE)) or 0)
-    local current = current_life(hero)
-    if current == nil or maximum <= current then return false end
     local amount = math.floor(maximum * clamp_percent(percent) / 100)
-    local target = math.min(maximum, current + amount)
-    if target <= current or not write_life(hero, target) then return false end
-    local actual = current_life(hero)
-    return actual ~= nil and actual > current + 0.001
+    return module.apply_fixed(hero, amount, origin or "percent", source)
 end
 
 JiuDou.publish("gameplay.combat.recovery", module)

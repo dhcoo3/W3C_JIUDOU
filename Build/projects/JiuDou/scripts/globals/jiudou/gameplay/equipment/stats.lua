@@ -18,15 +18,25 @@ local function get_bonus(hero)
         basic_attack_bonus_percent = passive_bonus.basicAttackBonusPercent + combo_bonus.basicAttackBonusPercent,
         health_amplification_percent = passive_bonus.healthAmplificationPercent + combo_bonus.healthAmplificationPercent,
         moveSpeed = 0,
+        attack_speed_percent = 0,
+        skill_damage_percent = 0,
     }
     for _, equipment in ipairs(equipments) do
-        total.attack = total.attack + equipment.stats.attack
-        total.health = total.health + equipment.stats.health
-        total.armor = total.armor + equipment.stats.armor
+        local values = instance.effective_stats(equipment)
+        total.attack = total.attack + values.attack
+        total.health = total.health + values.health
+        total.armor = total.armor + values.armor
+        total.moveSpeed = total.moveSpeed + values.moveSpeed
+        total.attack_speed_percent = total.attack_speed_percent + values.attackSpeedPercent
+        total.skill_damage_percent = total.skill_damage_percent + values.skillDamagePercent
+        if values.primaryBonus > 0 then
+            local primary = hero_stats.get_primary_attribute(hero)
+            total[primary] = (total[primary] or 0) + values.primaryBonus
+        end
         total.basic_attack_bonus_percent = total.basic_attack_bonus_percent
-            + (equipment.stats.basicAttackBonusPercent or 0)
+            + (values.basicAttackBonusPercent or 0)
         total.health_amplification_percent = total.health_amplification_percent
-            + (equipment.stats.healthAmplificationPercent or 0)
+            + (values.healthAmplificationPercent or 0)
     end
     return total
 end

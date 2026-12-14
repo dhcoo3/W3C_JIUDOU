@@ -78,6 +78,7 @@ function M.validate(selection)
 
     if selection.category == M.CATEGORY_PVE then
         if type(selection.level) ~= "number"
+            or selection.level % 1 ~= 0
             or selection.level < M.LEVEL_MIN
             or selection.level > M.LEVEL_MAX then
             return false, "PVE 等级必须在 1 到 10 之间"
@@ -95,6 +96,12 @@ function M.validate(selection)
     end
 
     return true, nil
+end
+
+-- 关卡序号与单位表的变体编号一致，保留已有同步协议。
+function M.stage(selection)
+    if not M.validate(selection) or selection.category ~= M.CATEGORY_PVE then return nil end
+    return (selection.modeId - 1) * M.LEVEL_MAX + selection.level
 end
 
 --- 将模式结果编码为同步字符串。
@@ -137,7 +144,7 @@ function M.decode(data)
         category = category,
         modeId = mode_id,
         name = M.get_mode_name(category, mode_id),
-        level = level == 0 and nil or level,
+        level = level ~= 0 and level or nil,
     }
     local valid, message = M.validate(selection)
     if not valid then

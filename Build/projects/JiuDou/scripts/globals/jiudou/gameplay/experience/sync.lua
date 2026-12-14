@@ -52,7 +52,7 @@ end
 function module.broadcast(message)
     if platform_sync.is_available() then
         platform_sync.send_sync_data(PREFIX, message)
-        if module.is_host() and callback ~= nil then callback(message, 0) end
+        if module.is_host() and callback ~= nil then callback(message, 0, true) end
         return true
     end
     if callback ~= nil then callback(message, module.get_local_player_id()) end

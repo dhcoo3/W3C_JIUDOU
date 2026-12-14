@@ -85,6 +85,14 @@ function ui:set_refresh_text(value)
     apply(self, "set_refresh_text", value)
 end
 
+function ui:set_ticket_prompt(visible)
+    local view = current_view(self)
+    if view then
+        view.detailText:show(not visible)
+        view.ticketPrompt:show(visible == true)
+    end
+end
+
 function ui:set_confirm_text(value)
     apply(self, "set_confirm_text", value)
 end

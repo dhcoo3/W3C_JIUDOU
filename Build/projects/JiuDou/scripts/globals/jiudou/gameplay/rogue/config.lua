@@ -47,15 +47,26 @@ function module.validate()
     for _, hero_skills in ipairs({
         {hero = "H0W0", name = "悟空", skills = {"A0W1", "A0W2", "A0W3", "A0W4"}},
         {hero = "H0N0", name = "后羿", skills = {"A0N1", "A0N2", "A0N3", "A0N4"}},
+        {hero = "H0B0", name = "牛魔王", skills = {"A0B1", "A0B2", "A0B3", "A0B4"}},
         {hero = "H0E0", name = "阿尔萨斯", skills = {"A0E1", "A0E2", "A0E3", "A0E4"}},
     }) do
+        local ids = (data.skillIdsByHero or {})[hero_skills.hero] or {}
+        local seen = {}
+        if #ids ~= 8 then table.insert(errors, hero_skills.name .. "必须有 8 张基础技能卡") end
+        for _, id in ipairs(ids) do
+            local effect = data.effects[id]
+            if seen[id] or not effect or effect.type ~= "Skill" or effect.hero ~= hero_skills.hero then
+                table.insert(errors, hero_skills.name .. "专属卡池有重复或归属错误：" .. tostring(id))
+            end
+            seen[id] = true
+        end
         for _, rawcode in ipairs(hero_skills.skills) do
             if skill_counts[hero_skills.hero .. ":" .. rawcode] ~= 2 then
-                table.insert(errors, hero_skills.name .. "技能必须恰有两个肉鸽效果：" .. rawcode)
+                table.insert(errors, hero_skills.name .. "技能必须恰有两个基础肉鸽效果：" .. rawcode)
             end
         end
     end
-    if common_count ~= 8 then table.insert(errors, "首版通用肉鸽必须恰有 8 个") end
+    if common_count ~= 8 or #(data.commonIds or {}) ~= 8 then table.insert(errors, "通用肉鸽必须恰有 8 个") end
     -- 英雄技能伤害统一从拥有者主属性读取，禁止回退到固定三维属性。
     local allowed_attributes = {primary = true}
     for hero_rawcode, by_skill in pairs(data.skillRuntime or {}) do
@@ -96,11 +107,21 @@ function module.validate()
 end
 
 function module.get_effect(effect_id)
-    return data.effects[effect_id]
+    local talents = JiuDou.gameplay.rogue.talents
+    return data.effects[effect_id] or (talents and talents.effects[effect_id])
 end
 
-function module.get_skill_ids(hero_rawcode)
-    return data.skillIdsByHero[hero_rawcode] or {}
+function module.path(code, branch)
+    if branch and branch > 0 then return JiuDou.gameplay.rogue.talents.path(code, branch) end
+end
+
+function module.get_skill_ids(hero_rawcode, branch)
+    local ids = data.skillIdsByHero[hero_rawcode] or {}
+    local path = module.path(hero_rawcode, branch)
+    if not path then return ids end
+    local result = {table.unpack(ids)}
+    for _, id in ipairs(path.ids) do result[#result + 1] = id end
+    return result
 end
 
 function module.get_common_ids()

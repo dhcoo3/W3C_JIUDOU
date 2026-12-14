@@ -11,6 +11,12 @@ local hero_stats = JiuDou.module("gameplay.hero.stats")
 local events = JiuDou.core and JiuDou.core.events
 
 local module = {}
+module.BREAKTHROUGH_COSTS = {1000, 1200, 1500, 1800, 2200}
+module.BREAKTHROUGH_LIMIT = #module.BREAKTHROUGH_COSTS
+module.BREAKTHROUGH_THRESHOLDS = {[0] = 0}
+for i, cost in ipairs(module.BREAKTHROUGH_COSTS) do
+    module.BREAKTHROUGH_THRESHOLDS[i] = module.BREAKTHROUGH_THRESHOLDS[i - 1] + cost
+end
 local lifecycle = JiuDou.core and JiuDou.core.lifecycle
 local resource_api = JiuDou.core and JiuDou.core.resource
 local runtime_scope = nil
@@ -26,6 +32,10 @@ local next_event_id = 0
 local last_applied_event_id = 0
 local difficulty_mode_id = 1
 local difficulty_level = 1
+local pacing_elapsed, pacing_stage
+local pacing_curve = formula.pacing_curve(config.levels or {})
+local max_level_xp, overflow_limit = 0, 0
+local session_serial, multiplayer = 0, false
 local states_by_player = {}
 local states_by_hero = {}
 local hero_players = {}
@@ -171,10 +181,10 @@ local function apply_state(event_id, player_id, total_exp, bonus_percent)
     return true
 end
 
-local function on_sync_message(message, sender_id)
+local function on_sync_message(message, sender_id, local_preview)
     local parts = sync.split(message or "", "|")
     if parts[1] ~= "STATE" or parts[2] ~= tostring(sync.get_version()) then return end
-    if sender_id ~= nil and sender_id ~= HOST_PLAYER_ID then return end
+    if sender_id ~= HOST_PLAYER_ID or parts[7] ~= tostring(session_serial) then return end
     local event_id = parse_integer(parts[3])
     local player_id = parse_integer(parts[4])
     local total_exp = parse_integer(parts[5])
@@ -182,6 +192,16 @@ local function on_sync_message(message, sender_id)
     if event_id == nil or player_id == nil or total_exp == nil or bonus_percent == nil
         or event_id <= 0 or total_exp < 0 or bonus_percent < 0 then
         return
+    end
+    -- 房主发送时会预先刷新。同一广播回到全部客户端后，才允许消费溢出经验。
+    -- 房主可能已预先收到下一笔，回执去重必须独立于原有的经验状态序号。
+    local state = states_by_player[player_id]
+    if state and overflow_limit > 0 and (not multiplayer or not local_preview)
+        and event_id > state.confirmedEvent then
+        state.confirmedEvent = event_id
+        if total_exp >= max_level_xp then
+            state.overflow = math.min(overflow_limit, total_exp - max_level_xp)
+        end
     end
     apply_state(event_id, player_id, total_exp, bonus_percent)
 end
@@ -197,15 +217,21 @@ local function broadcast_state(player_id)
         tostring(player_id),
         tostring(state.totalExp),
         tostring(get_bonus(state)),
+        tostring(session_serial),
     }, "|")
     return sync.broadcast(message)
 end
 
 local broadcast_state_after_update
 
+local function can_gain(state)
+    return state and (state.level < max_level()
+        or (overflow_limit > 0 and state.totalExp < max_level_xp + overflow_limit))
+end
+
 local function award_player(player_id, raw_amount)
     local state = states_by_player[player_id]
-    if state == nil or state.level >= max_level() or raw_amount <= 0 then return false end
+    if not can_gain(state) or raw_amount <= 0 then return false end
     local amount = formula.apply_bonus(
         raw_amount,
         get_bonus(state),
@@ -219,6 +245,7 @@ end
 broadcast_state_after_update = function(player_id, total_exp)
     local state = states_by_player[player_id]
     if state == nil then return false end
+    if overflow_limit > 0 then total_exp = math.min(total_exp, max_level_xp + overflow_limit) end
     refresh_state(state, total_exp)
     return broadcast_state(player_id)
 end
@@ -228,18 +255,41 @@ local function settle_monster(info)
     local pool = formula.base_reward(units, info.rawcode)
     if pool <= 0 then return end
 
-    local awards = {}
-    if info.kind == "normal" then
+    local awards
+    if info.kind ~= "normal" and next(info.contributions) then
+        -- 满级队员的原始份额保留为溢出经验，未满级队员按最低有效贡献者进度调节。
+        if pacing_elapsed then
+            local lowest, capped = math.huge, false
+            for player_id in pairs(info.contributions) do
+                local state = states_by_player[player_id]
+                if state then
+                    lowest = math.min(lowest, state.totalExp)
+                    if state.totalExp >= max_level_xp then capped = true end
+                end
+            end
+            if capped and lowest < max_level_xp then
+                awards = formula.split_by_damage(pool, info.contributions)
+                for id, share in pairs(awards) do
+                    local state = states_by_player[id]
+                    if state and state.totalExp < max_level_xp then
+                        awards[id] = formula.stage_pool(share, pacing_elapsed, lowest, pacing_curve, pacing_stage)
+                    end
+                end
+            else
+                pool = formula.stage_pool(pool, pacing_elapsed, lowest, pacing_curve, pacing_stage)
+            end
+        end
+        awards = awards or formula.split_by_damage(pool, info.contributions)
+    end
+    if not awards or not next(awards) then
+        -- 普通怪和缺少伤害记录的怪仍按最后一击发给所属玩家。
         local killer = type(jass.GetKillingUnit) == "function" and jass.GetKillingUnit() or nil
         local killer_id = get_player_id_from_unit(killer)
-        if killer_id ~= nil then awards[killer_id] = pool end
-    else
-        awards = formula.split_by_damage(pool, info.contributions)
-        if next(awards) == nil then
-            local killer = type(jass.GetKillingUnit) == "function" and jass.GetKillingUnit() or nil
-            local killer_id = get_player_id_from_unit(killer)
-            if killer_id ~= nil then awards[killer_id] = pool end
+        if killer_id == nil then return end
+        if pacing_elapsed then
+            pool = formula.stage_pool(pool, pacing_elapsed, states_by_player[killer_id].totalExp, pacing_curve, pacing_stage)
         end
+        awards = {[killer_id] = pool}
     end
 
     for player_id, amount in pairs(awards) do
@@ -309,6 +359,13 @@ end
 function module.get_snapshot(hero)
     return copy_state(states_by_hero[hero])
 end
+
+--- 仅返回同步确认的累计溢出经验。未满级或非 PVE 返回 nil，刚满级返回 0。
+function module.get_overflow(hero)
+    local state = states_by_hero[hero]
+    return state and state.overflow
+end
+
 ---训练 GM 使用的精确经验发放；不经过经验加成公式。
 ---@param player_id integer
 ---@param amount integer
@@ -319,7 +376,7 @@ function module.grant(player_id, amount)
         return false
     end
     local state = states_by_player[player_id]
-    if state == nil or state.level >= max_level() then return false end
+    if not can_gain(state) then return false end
     return broadcast_state_after_update(player_id, state.totalExp + amount)
 end
 
@@ -363,7 +420,9 @@ function module.start(selection, hero_results)
     if started then return false end
     runtime_scope = lifecycle and lifecycle.acquire("experience.main", function()
         started, sync_available, death_trigger = false, false, nil
+        pacing_elapsed, monster_by_unit = nil, {}
         states_by_player, states_by_hero, hero_players, active_players = {}, {}, {}, {}
+        sync.stop()
     end) or nil
     local difficulty, message
     if type(selection) == "table" and selection.category == "TRAINING" then
@@ -379,6 +438,11 @@ function module.start(selection, hero_results)
     states_by_hero = {}
     hero_players = {}
     active_players = {}
+    session_serial = session_serial + 1
+    multiplayer = #(hero_results or {}) > 1
+    max_level_xp = 0
+    for level = 1, max_level() - 1 do max_level_xp = max_level_xp + required_exp(level) end
+    overflow_limit = selection.category == "PVE" and module.BREAKTHROUGH_THRESHOLDS[module.BREAKTHROUGH_LIMIT] or 0
     for _, result in ipairs(hero_results or {}) do
         local player_id = result.playerId
         if valid_player_id(player_id) and result.unit ~= nil and states_by_player[player_id] == nil then
@@ -394,6 +458,7 @@ function module.start(selection, hero_results)
                 currentExp = 0,
                 nextLevelExp = required_exp(1),
                 bonusPercent = initial_bonus,
+                confirmedEvent = 0,
                 sources = {},
             }
             states_by_player[player_id] = state
@@ -432,7 +497,16 @@ function module.start(selection, hero_results)
     )
     jass.TriggerAddAction(death_trigger, on_unit_death)
     if events ~= nil and type(events.on) == "function" then
-        events.on("combat.damage", on_damage_report, 0)
+        local damage_token = events.on("combat.damage", on_damage_report, 0)
+        if runtime_scope then runtime_scope:own(function() events.off(damage_token) end) end
+        if selection.category == "PVE" then
+            pacing_stage = (difficulty_mode_id - 1) * 10 + difficulty_level
+            pacing_elapsed = 0
+            local clock_token = events.on("pve.tick", function(clock)
+                pacing_elapsed = clock.elapsed
+            end, 100)
+            if runtime_scope then runtime_scope:own(function() events.off(clock_token) end) end
+        end
     else
         damage_service.subscribe(on_damage_report)
     end
@@ -442,7 +516,6 @@ function module.start(selection, hero_results)
 end
 
 function module.stop()
-    sync.stop()
     return lifecycle ~= nil and lifecycle.release("experience.main") or false
 end
 

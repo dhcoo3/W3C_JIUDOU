@@ -47,7 +47,7 @@ end
 local function effect_level_text(current_level)
     current_level = math.max(0, math.floor(tonumber(current_level) or 0))
     if current_level <= 0 then
-        return "新效果  →  I"
+        return "新效果"
     end
     local roman = {"I", "II", "III", "IV"}
     return (roman[current_level] or tostring(current_level))
@@ -102,10 +102,11 @@ local function show_local_offer(state)
     end
 
     popup.set_title("命运强化")
-    popup.set_subtitle("从 3 项肉鸽强化中选择 1 项")
+    local path = config.path(state.heroRawcode, state.specialization)
+    popup.set_subtitle(path and path[1] or "三选一")
     local hero_name = state.heroDefinition and state.heroDefinition.name or state.heroRawcode or "英雄"
     popup.set_hero_name(hero_name)
-    popup.set_hero_level(string.format("英雄等级 %d  ·  奖励 #%d", offer.heroLevel, offer.serial))
+    popup.set_hero_level(string.format("%d 级", offer.heroLevel))
     if type(state.heroRawcode) == "string" and state.heroRawcode ~= "" then
         local portrait = japi.AssetsImage("selectHero/portraits/" .. string.lower(state.heroRawcode))
         if type(portrait) == "string" and portrait ~= "" then
@@ -115,14 +116,14 @@ local function show_local_offer(state)
     popup.set_remaining_seconds(string.format("%d 秒", math.max(0, tonumber(offer.remainingSeconds) or 0)))
     local refresh_total = math.max(0, offer.freeRefreshRemaining or 0)
         + math.max(0, state.bonusRefreshCount or 0)
-    popup.set_refresh_text(string.format("刷新强化（%d）", refresh_total))
+    popup.set_refresh_text(string.format("刷新（%d）", refresh_total))
     popup.set_refresh_enabled(refresh_total > 0)
     popup.set_confirm_text("请选择强化")
     popup.set_confirm_enabled(false)
 
     for slot, choice in ipairs(choices) do
         local effect = choice.effect
-        popup.set_card_type(slot, effect.type == "Skill" and "英雄技能" or "通用强化")
+        popup.set_card_type(slot, effect.rare and "|cffffcb55稀有|r" or effect.branch and "专精" or effect.type == "Skill" and "技能" or "通用")
         popup.set_card_name(slot, effect.name)
         popup.set_card_level(slot, effect_level_text(choice.currentLevel))
         popup.set_card_description(slot, config.format_description(effect, choice.nextLevel))
@@ -157,13 +158,13 @@ local function apply_offer(parts, sender_id)
         or not is_integer(hero_level) or not is_integer(free_refresh) or free_refresh < 0
         or not is_integer(bonus_refresh) or bonus_refresh < 0 then return end
     local state = state_store.get_by_player_id(player_id)
-    if state == nil then return end
+    if state == nil or state.talentPending then return end
     local choices = sync.split(parts[10], ",")
     if #choices ~= config.data.settings.choiceCount then return end
     local seen = {}
     for _, effect_id in ipairs(choices) do
         local effect = config.get_effect(effect_id)
-        if effect == nil or seen[effect_id] or (state.owned[effect_id] or 0) >= effect.maxLevel
+        if effect == nil or (effect.branch and effect.branch ~= state.specialization) or seen[effect_id] or (state.owned[effect_id] or 0) >= effect.maxLevel
             or (effect.type == "Skill" and effect.hero ~= state.heroRawcode) then return end
         seen[effect_id] = true
     end
@@ -214,6 +215,9 @@ local function apply_reward(parts, sender_id)
     state.currentOffer = nil
     attribute.rebuild(state)
     attribute.refresh(state)
+    if JiuDou.core.events then
+        JiuDou.core.events.emit("rogue.applied", {playerId = player_id})
+    end
     if sync.get_local_player_id() == player_id then
         local_selection[player_id] = nil
         popup.hide()
@@ -270,25 +274,30 @@ local function handle_refresh_request(parts, sender_id)
 end
 
 local function apply_refresh_grant(parts, sender_id)
-    if sender_id ~= config.data.settings.hostPlayerId or #parts ~= 7 then return end
+    if sender_id ~= config.data.settings.hostPlayerId or #parts ~= 8 then return end
     local player_id = tonumber(parts[4])
     local amount = tonumber(parts[5])
     local new_bonus = tonumber(parts[6])
     local grant_serial = tonumber(parts[7])
+    local grant_id = tonumber(parts[8])
     if tonumber(parts[2]) ~= VERSION or tonumber(parts[3]) ~= session_id
         or not is_integer(player_id) or not is_integer(amount) or amount < 1
         or not is_integer(new_bonus) or new_bonus < 0 or not is_integer(grant_serial) then return end
     local state = state_store.get_by_player_id(player_id)
-    if state == nil or grant_serial < state.offerSerial then return end
+    -- 同一轮可多次取得额外刷新，不能只用选项轮次去重，否则旧回声会补回已消费次数。
+    if state == nil or grant_serial ~= state.offerSerial or grant_id ~= (state.lastRefreshGrant or 0) + 1
+        or new_bonus ~= state.bonusRefreshCount + amount then return end
+    state.lastRefreshGrant = grant_id
     state.bonusRefreshCount = new_bonus
     if sync.get_local_player_id() == player_id and state.currentOffer ~= nil then
         local refresh_total = math.max(0, state.currentOffer.freeRefreshRemaining or 0) + math.max(0, new_bonus or 0)
-        popup.set_refresh_text(string.format("刷新强化（%d）", refresh_total))
+        popup.set_refresh_text(string.format("刷新（%d）", refresh_total))
         popup.set_refresh_enabled(refresh_total > 0)
     end
 end
 
 local function dispatch_message(message, sender_id)
+    if not critical_enabled then return end
     local parts = sync.split(message, "|")
     if parts[1] == "OFFER" then apply_offer(parts, sender_id)
     elseif parts[1] == "PICK_REQUEST" then handle_pick_request(parts, sender_id)
@@ -298,7 +307,7 @@ local function dispatch_message(message, sender_id)
 end
 
 open_next_offer = function(state)
-    if not critical_enabled or not sync.is_host() or state.currentOffer ~= nil or state.pendingRewards <= 0 then return end
+    if state.talentPending or not critical_enabled or not sync.is_host() or state.currentOffer ~= nil or state.pendingRewards <= 0 then return end
     local serial = state.offerSerial + 1
     local choices = pool.draw(state, session_seed, serial, 0, nil)
     if choices == nil then
@@ -309,6 +318,11 @@ open_next_offer = function(state)
         state, serial, 0, choices,
         config.data.settings.freeRefreshPerOffer, state.bonusRefreshCount
     ))
+end
+
+--- 专精同步落定后，沿用原来的房主发牌以及升级队列。
+function module.resume_rewards(state)
+    if started and state.pendingRewards > 0 then open_next_offer(state) end
 end
 
 --- 计算从 previous_level 提升到 new_level 期间跨过的奖励等级数量。
@@ -417,6 +431,14 @@ function module.start(hero_results, seed)
     return true
 end
 
+-- 主线判胜的快照已包含此前生效的卡。保留效果与战斗监听，取消尚未选定的奖励。
+function module.freeze_rewards()
+    critical_enabled = false
+    for _, state in pairs(state_store.get_all()) do
+        state.pendingRewards, state.currentOffer = 0, nil
+    end
+end
+
 function module.stop()
     return lifecycle ~= nil and lifecycle.release("rogue.main") or false
 end
@@ -443,8 +465,8 @@ function module.grant_refresh_count(player_id, amount)
     if state == nil then return false end
     local new_bonus = state.bonusRefreshCount + amount
     sync.broadcast(string.format(
-        "GRANT_REFRESH|%d|%d|%d|%d|%d|%d",
-        VERSION, session_id, player_id, amount, new_bonus, state.offerSerial
+        "GRANT_REFRESH|%d|%d|%d|%d|%d|%d|%d",
+        VERSION, session_id, player_id, amount, new_bonus, state.offerSerial, (state.lastRefreshGrant or 0) + 1
     ))
     return true
 end
@@ -456,6 +478,31 @@ function module.grant_offer(player_id)
     state.pendingRewards = state.pendingRewards + 1
     open_next_offer(state)
     return true
+end
+
+-- 在共享逻辑帧发放本专精唯一一张稀有卡。不改变已弹出的卡，重复时改为正常三选一。
+function module.grant_specialized(id)
+    local s=state_store.get_by_player_id(id)
+    if not started or not s or s.currentOffer or s.talentPending then return false end
+    local path=config.path(s.heroRawcode,s.specialization)
+    if not path then return false end
+    for _,key in ipairs(path.ids) do
+        local card=config.get_effect(key)
+        if card.rare then
+            if s.owned[key] then
+                module.grant_offer(id)
+                jass.DisplayTimedTextToPlayer(jass.Player(id),0,0,5,"已拥有 "..card.name.." · 补发一次三选一")
+            else
+                s.owned[key]=1
+                attribute.rebuild(s)
+                attribute.refresh(s)
+                JiuDou.core.events.emit("rogue.applied",{playerId=id})
+                jass.DisplayTimedTextToPlayer(jass.Player(id),0,0,5,"获得专精稀有卡 · "..card.name)
+            end
+            return true
+        end
+    end
+    return false
 end
 
 ---兼容旧调试命令。
@@ -527,7 +574,7 @@ function module.debug_health(player_id)
         return false
     end
     print(string.format(
-        "生命调试：基础=%d, 力量=%d, 固定=%+d, 增幅=%+d%%, 公式=%d, 已投影=%+d, 待写入=%+d, 上限=%d, 实际=%d/%d",
+        "生命调试：基础=%d, 力量=%d, 固定=%+d, 增幅=%+d%%, 公式=%d, 已投影=%+d, 待写入=%+d, 单段上限=%d, 实际=%d/%d",
         debug.baseLife,
         debug.strength,
         debug.fixedHealth,

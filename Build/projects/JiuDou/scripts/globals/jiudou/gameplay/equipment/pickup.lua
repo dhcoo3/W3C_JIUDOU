@@ -28,10 +28,11 @@ local function rawcode_to_id(rawcode)
 end
 
 local function get_item_rawcode(item_handle)
-    if item_handle == nil or type(jass.GetItemTypeId) ~= "function" then
+    if item_handle == nil or item_handle == 0 or type(jass.GetItemTypeId) ~= "function" then
         return nil
     end
     local item_id = jass.GetItemTypeId(item_handle)
+    if item_id == nil or item_id == 0 then return nil end
     for rawcode, item_config in pairs(config) do
         if type(item_config) == "table" and item_config.isEquipment == 1 and rawcode_to_id(rawcode) == item_id then
             return rawcode
@@ -59,13 +60,15 @@ local function ensure_instance(item_handle)
     if current ~= nil then
         return current
     end
-    if not allow_local_fallback then
-        print("警告：拾取到未绑定的装备道具，已拒绝本地重新随机")
-        return nil
-    end
+    -- 原生拾取也会报告消耗品、商店箱壳和已在售卖回调中移除的物品。
+    -- 先确认是装备，才能判定缺失同步实例。
     local rawcode = get_item_rawcode(item_handle)
     local item_config = rawcode and config[rawcode] or nil
     if item_config == nil or item_config.isEquipment ~= 1 then
+        return nil
+    end
+    if not allow_local_fallback then
+        print("警告：拾取到未绑定的装备道具，已拒绝本地重新随机，rawcode=" .. rawcode)
         return nil
     end
     next_fallback_uid = next_fallback_uid + 1
@@ -182,6 +185,7 @@ local function schedule_drop_refresh(hero, equipment, retries_left)
 end
 
 local function on_pickup()
+    if JiuDou.gameplay.equipment.transaction.busy() then return end
     local carrier = get_manipulating_unit()
     local item_handle = get_manipulated_item()
     local hero = instance.get_inventory_owner(carrier)
@@ -201,6 +205,7 @@ local function on_pickup()
 end
 
 local function on_drop()
+    if JiuDou.gameplay.equipment.transaction.busy() then return end
     local carrier = get_manipulating_unit()
     local item_handle = get_manipulated_item()
     local hero = instance.get_inventory_owner(carrier)

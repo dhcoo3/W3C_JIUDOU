@@ -35,8 +35,11 @@ local HOST_PLAYER_ID = 0
 ---@field candidates string[] 当前三名候选英雄 Rawcode
 ---@field refreshRemaining integer 剩余刷新次数
 ---@field submittedRawcode string|nil 已确认的英雄 Rawcode
+---@field left boolean 该席位已离场，不参与选将完成判定
 ---@field preselectedRawcode string|nil 本地预选英雄 Rawcode，仅本机 UI 使用
----@field lastRefreshMessage string|nil 最近已处理的刷新消息，用于忽略回声
+---@field serial integer 最近接受的房主刷新序号
+---@field tickets integer|nil KK 自测背包可用券数
+---@field bonus integer 本局月卡额外免费次数
 
 ---@class HeroSelectSession
 ---@field id integer 选将会话编号
@@ -293,19 +296,56 @@ local function send_pick(player_id, rawcode)
     end
 end
 
-local function send_refresh_request(player_id)
-    if current_session == nil then
+-- 只有发起者保存本地确认意图，收到房主核准的新候选后才允许本机执行扣减。
+local function broadcast(message)
+    if sync_available then
+        return sync.send_sync_data(SYNC_PREFIX, message)
+    end
+    dispatch_message(message, get_local_player_id())
+    return true
+end
+
+local function can_use_ticket(s)
+    return s.tickets ~= nil and s.tickets > 0 and s.refreshRemaining == 0
+        and current_session.remainingSeconds > 3 and not s.blocked and not s.left
+end
+
+local function update_controls(s)
+    local busy = s.request ~= nil or s.prepared ~= nil
+    local free = s.refreshRemaining
+    local use = can_use_ticket(s)
+    if s.tickets ~= nil then
+        local text = s.bonus > 0 and "月卡生效" or "无月卡"
+        ui:set_subtitle(text.."  ·  免费刷新 "..free.." 次  ·  刷新券 "..s.tickets.." 张")
+    elseif s.bagError then
+        ui:set_subtitle("背包读取异常 · 仅使用基础免费刷新")
+    end
+    ui:set_ticket_prompt(s.confirmTicket == true)
+    if s.confirmTicket then
+        ui:set_refresh_text("取消")
+        ui:set_confirm_text("确认用券")
+        ui:set_refresh_enabled(true)
+        ui:set_confirm_enabled(true)
         return
     end
+    local label = free > 0 and ("免费刷新（"..free.."）") or "无可用刷新"
+    if free == 0 and s.tickets and s.tickets > 0 then
+        label = use and ("使用刷新券（"..s.tickets.."）") or (s.blocked and "扣券待核实" or "即将结束")
+    end
+    ui:set_refresh_text(busy and "刷新中…" or label)
+    ui:set_confirm_text(s.preselectedRawcode and "确认选择" or "请选择英雄")
+    ui:set_refresh_enabled(not busy and (free>0 or use))
+    ui:set_confirm_enabled(not busy and s.preselectedRawcode ~= nil)
+end
 
-    local message = string.format("REFRESH_REQUEST|%d|%d", current_session.id, player_id)
-    if sync_available then
-        sync.send_sync_data(SYNC_PREFIX, message)
-        if is_local_host() then
-            dispatch_message(message, HOST_PLAYER_ID)
-        end
-    else
-        dispatch_message(message, player_id)
+local function send_refresh_request(s, kind)
+    s.request = s.serial + 1
+    s.intent = kind
+    s.sentAt = current_session.remainingSeconds
+    update_controls(s)
+    if not broadcast(string.format("REFRESH_REQUEST|%d|%d|%d|%s",current_session.id,s.playerId,s.request,kind)) then
+        s.request, s.intent = nil, nil
+        update_controls(s)
     end
 end
 
@@ -315,13 +355,22 @@ end
 
 local function format_ability_detail(ability)
     return string.format(
-        "%s  |cffB8C2BC伤害 %s · 范围 %s · 冷却 %s|r|n%s",
-        color_text("F3E4BE", ability.name),
+        "%s  |cff83E4E7%s|r  |cffB3C8C1范围 %s · 冷却 %s|r|n%s",
+        color_text("F6D48B", ability.name),
         ability.damage,
         ability.range,
         ability.cooldown,
-        color_text("B8C2BC", ability.description)
+        color_text("B3C8C1", ability.description)
     )
+end
+
+local function hero_summary(hero)
+    local hint = "点击技能图标查看伤害、范围、冷却和说明。"
+    if not hero then return hint end
+    local meta = JiuDou.gameplay.meta
+    local record = meta and meta.heroes and meta.heroes.hint(get_local_player_id(), hero.rawcode) or ""
+    return color_text("F6D48B", hero.name) .. "  " .. color_text("E4EAE5", hero.description)
+        .. "|n" .. color_text("83E4E7", record) .. "|n" .. color_text("B3C8C1", hint)
 end
 
 local function image_path(folder, rawcode)
@@ -340,10 +389,9 @@ end
 local function set_local_popup_content(candidates, player_state)
     ui:set_title("随机英雄选择")
     ui:set_subtitle("从随机的 3 位英雄中选择 1 位")
-    ui:set_skill_detail("点击技能图标查看伤害、范围、冷却和说明。")
+    ui:set_skill_detail(hero_summary(hero_pool.get(player_state.preselectedRawcode)))
     ui:set_remaining_seconds(string.format("%d 秒", current_session.remainingSeconds))
-    ui:set_refresh_text(string.format("刷新（%d）", math.max(player_state.refreshRemaining, 0)))
-    ui:set_confirm_text("请选择英雄")
+    update_controls(player_state)
 
     for slot, hero in ipairs(candidates) do
         ui:set_card_name(slot, hero.name)
@@ -362,8 +410,6 @@ local function set_local_popup_content(candidates, player_state)
     end
 
     ui:set_selected(find_candidate_slot(player_state.candidates, player_state.preselectedRawcode))
-    ui:set_refresh_enabled(player_state.refreshRemaining > 0)
-    ui:set_confirm_enabled(player_state.preselectedRawcode ~= nil)
 end
 
 local function show_local_popup()
@@ -389,12 +435,15 @@ local function show_local_popup()
                 return
             end
 
+            if current_state.confirmTicket or current_state.request or current_state.prepared then return end
             local rawcode = current_state.candidates[slot]
             if rawcode == nil then
                 return
             end
             current_state.preselectedRawcode = rawcode
             ui:set_selected(slot)
+            ui:set_skill_detail(hero_summary(hero_pool.get(rawcode)))
+            ui:set_confirm_text("确认选择")
             ui:set_confirm_enabled(true)
         end,
         onSkillSelected = function(slot, skill_index)
@@ -403,6 +452,7 @@ local function show_local_popup()
             end
 
             local current_state = current_session.players[local_player_id]
+            if not current_state or current_state.confirmTicket or current_state.request then return end
             local rawcode = current_state and current_state.candidates[slot]
             local hero = rawcode and hero_pool.get(rawcode)
             local ability_rawcode = hero and hero.abilities[skill_index]
@@ -412,30 +462,30 @@ local function show_local_popup()
             end
         end,
         onRefresh = function()
-            if current_session == nil or current_session.completed then
-                return
+            if not current_session or current_session.completed then return end
+            local s = current_session.players[local_player_id]
+            if not s or s.left or s.submittedRawcode or s.request or s.prepared then return end
+            if s.confirmTicket then
+                s.confirmTicket = false
+                ui:set_skill_detail(hero_summary(hero_pool.get(s.preselectedRawcode)))
+                update_controls(s)
+            elseif s.refreshRemaining > 0 then
+                send_refresh_request(s, "free")
+            elseif can_use_ticket(s) then
+                s.confirmTicket = true
+                update_controls(s)
             end
-
-            local current_state = current_session.players[local_player_id]
-            if current_state == nil or current_state.submittedRawcode ~= nil or current_state.refreshRemaining < 1 then
-                return
-            end
-
-            send_refresh_request(local_player_id)
         end,
         onConfirm = function()
-            if current_session == nil or current_session.completed then
-                return
+            if not current_session or current_session.completed then return end
+            local s = current_session.players[local_player_id]
+            if not s or s.left or s.submittedRawcode or s.request or s.prepared then return end
+            if s.confirmTicket then
+                s.confirmTicket = false
+                if can_use_ticket(s) then send_refresh_request(s, "ticket") else update_controls(s) end
+            elseif s.preselectedRawcode then
+                send_pick(local_player_id, s.preselectedRawcode)
             end
-
-            local current_state = current_session.players[local_player_id]
-            if current_state == nil
-                or current_state.submittedRawcode ~= nil
-                or current_state.preselectedRawcode == nil then
-                return
-            end
-
-            send_pick(local_player_id, current_state.preselectedRawcode)
         end,
     })
 
@@ -452,18 +502,45 @@ local function start_timer(session)
             return
         end
 
-        session.remainingSeconds = session.remainingSeconds - 1
+        session.remainingSeconds = math.max(0, session.remainingSeconds - 1)
         ui:set_remaining_seconds(string.format("%d 秒", session.remainingSeconds))
-        if session.remainingSeconds > 0 then
-            return
-        end
-
-        stop_timer(session)
         local local_player_id = get_local_player_id()
         local player_state = session.players[local_player_id]
-        if player_state == nil or player_state.submittedRawcode ~= nil then
-            return
+        if session.remainingSeconds == 0 then
+            for _, s in pairs(session.players) do
+                if s.prepared and not s.left and (session.grace or 0)<2 then
+                    session.grace=(session.grace or 0)+1
+                    ui:set_remaining_seconds("同步中")
+                    return
+                end
+            end
         end
+        for _, s in pairs(session.players) do
+            if s.prepared and session.remainingSeconds == 0 then
+                -- 同步消息丢失时结束等待，保留原候选，禁止重扣。
+                s.prepared, s.blocked = nil, true
+                if s.playerId == local_player_id and JiuDou.platform.kk then
+                    JiuDou.platform.kk.selection(s.playerId, s.refreshRemaining, s.tickets, "回执超时，待核实")
+                end
+            end
+        end
+        if player_state and not player_state.submittedRawcode then
+            if player_state.request and not player_state.prepared
+                and player_state.sentAt - session.remainingSeconds >= 3 then
+                player_state.request, player_state.intent = nil,nil
+                update_controls(player_state)
+            end
+            if session.remainingSeconds == 3 then
+                if player_state.confirmTicket then
+                    player_state.confirmTicket = false
+                    ui:set_skill_detail(hero_summary(hero_pool.get(player_state.preselectedRawcode)))
+                end
+                update_controls(player_state)
+            end
+        end
+        if session.remainingSeconds > 0 then return end
+        stop_timer(session)
+        if not player_state or player_state.submittedRawcode or player_state.left then return end
 
         local random_index = random_integer(1, #player_state.candidates)
         send_pick(local_player_id, player_state.candidates[random_index])
@@ -484,7 +561,13 @@ local function encode_init(session_id, player_ids)
     local records = {}
     for player_index, player_id in ipairs(player_ids) do
         local candidates = draw_candidates(nil)
-        table.insert(records, string.format("%d:%s", player_id, table.concat(candidates, ",")))
+        local record = string.format("%d:%s", player_id, table.concat(candidates, ","))
+        local kk = JiuDou.platform.kk
+        if kk and pending_mode_selection.category=="PVE" then
+            local bag = kk.inventory(player_id)
+            if bag then record = record..":"..bag.bonus..":"..bag.count end
+        end
+        table.insert(records, record)
     end
 
     return string.format("INIT|%d|%s", session_id, table.concat(records, ";"))
@@ -505,7 +588,7 @@ local function parse_init(message_parts)
     local records = split_text(message_parts[3], ";")
     for record_index, record in ipairs(records) do
         local record_parts = split_text(record, ":")
-        if #record_parts ~= 2 then
+        if #record_parts ~= 2 and #record_parts ~= 4 then
             return nil, "INIT 玩家记录错误"
         end
 
@@ -530,13 +613,21 @@ local function parse_init(message_parts)
             candidate_seen[rawcode] = true
         end
 
+        local bonus, count = 0, nil
+        local kk = JiuDou.platform.kk
+        if #record_parts == 4 then
+            bonus, count = tonumber(record_parts[3]), tonumber(record_parts[4])
+            if not kk or not is_integer(bonus) or (bonus~=0 and bonus~=kk.settings.monthRefresh)
+                or not is_integer(count) or count<0 then return nil, "选将权益格式错误" end
+        end
         players[player_id] = {
             playerId = player_id,
+            left = jass.GetPlayerSlotState(jass.Player(player_id)) ~= jass.PLAYER_SLOT_STATE_PLAYING,
             candidates = candidates,
-            refreshRemaining = config.SETTINGS.freeRefreshCount,
+            refreshRemaining = config.SETTINGS.freeRefreshCount + bonus,
+            serial = 0, bonus = bonus, tickets = count,
             submittedRawcode = nil,
             preselectedRawcode = nil,
-            lastRefreshMessage = nil,
         }
         table.insert(player_ids, player_id)
     end
@@ -605,106 +696,109 @@ local function apply_init(message, sender_id)
         resource_api.trigger(current_session.scope, sync_trigger)
     end
     print(string.format("选将会话已启动：session=%d，玩家数=%d", parsed.id, #parsed.playerIds))
+    local kk = JiuDou.platform.kk
+    if kk then
+        kk.begin_selection(parsed.id)
+        local s = parsed.players[get_local_player_id()]
+        if s then
+            s.bagError = kk.active() and s.tickets==nil
+            kk.selection(s.playerId, s.refreshRemaining, s.tickets)
+        end
+    end
     start_timer(current_session)
     show_local_popup()
 end
 
-local function apply_refresh(message, sender_id)
-    if sender_id ~= HOST_PLAYER_ID then
-        print("忽略非房主发送的刷新结果")
-        return
-    end
+local function refresh_target(parts, size)
+    if #parts~=size or not is_current_session(parse_session_id(parts[2])) then return end
+    local id, serial = tonumber(parts[3]), tonumber(parts[4])
+    if not is_integer(id) or not is_integer(serial) then return end
+    local s = current_session.players[id]
+    if not s or s.submittedRawcode or s.left or current_session.finalSent
+        or (current_session.remainingSeconds<=0 and parts[1]~="RECEIPT") then return end
+    return s, serial
+end
 
-    local parts = split_text(message, "|")
-    if #parts ~= 5 then
-        print("刷新结果字段数量错误")
-        return
-    end
-
-    local session_id = parse_session_id(parts[2])
-    local player_id = tonumber(parts[3])
-    local remaining = tonumber(parts[4])
-    if not is_current_session(session_id)
-        or not is_integer(player_id)
-        or not is_integer(remaining)
-        or remaining < 0 then
-        print("刷新结果会话或数值错误")
-        return
-    end
-
-    local player_state = current_session.players[player_id]
-    if player_state == nil or player_state.submittedRawcode ~= nil then
-        return
-    end
-    if player_state.lastRefreshMessage == message then
-        return
-    end
-
-    local candidates = split_text(parts[5], ",")
-    if #candidates ~= config.SETTINGS.candidateCount then
-        print("刷新结果候选数量错误")
-        return
-    end
-
-    local candidate_seen = {}
-    for candidate_index, rawcode in ipairs(candidates) do
-        if not hero_pool.contains(rawcode) or candidate_seen[rawcode] then
-            print("刷新结果含有无效或重复英雄")
-            return
+local function complete_refresh(s, status)
+    local pending = s.prepared
+    s.prepared, s.request, s.intent, s.confirmTicket = nil,nil,nil,false
+    local note
+    if status=="ok" then
+        if pending.kind=="free" then
+            s.refreshRemaining=s.refreshRemaining-1
+        else
+            s.tickets=s.tickets-1
+            note="已扣 1 张，余 "..s.tickets
         end
-        candidate_seen[rawcode] = true
+        s.candidates, s.preselectedRawcode = pending.candidates, nil
+    elseif status=="empty" then
+        s.tickets=0
+        note="扣减失败，请核对余额"
+    elseif status=="unknown" then
+        s.blocked=true
+        note="回执未知，暂停扣券"
+    else
+        note="已取消"
     end
-    if get_candidate_signature(candidates) == get_candidate_signature(player_state.candidates) then
-        print("刷新结果未改变候选组合")
-        return
-    end
-
-    player_state.candidates = candidates
-    player_state.refreshRemaining = remaining
-    player_state.preselectedRawcode = nil
-    player_state.lastRefreshMessage = message
-    if get_local_player_id() == player_id then
+    if get_local_player_id()==s.playerId then
+        if JiuDou.platform.kk then JiuDou.platform.kk.selection(s.playerId,s.refreshRemaining,s.tickets,note) end
         show_local_popup()
+        if status~="ok" then ui:set_skill_detail(note) end
     end
 end
 
-local function handle_refresh_request(message_parts, sender_id)
-    if #message_parts ~= 3 then
-        return
-    end
+local function apply_receipt(parts, sender)
+    local s, serial = refresh_target(parts,5)
+    if not s or s.playerId~=sender or not s.prepared or serial~=s.serial or s.prepared.kind~="ticket" then return end
+    local status = parts[5]
+    if status~="ok" and status~="empty" and status~="unknown" and status~="cancel" then return end
+    complete_refresh(s,status)
+end
 
-    local session_id = parse_session_id(message_parts[2])
-    local player_id = tonumber(message_parts[3])
-    if not is_current_session(session_id) or not is_integer(player_id) or sender_id ~= player_id then
-        return
-    end
-    if not is_local_host() then
-        return
-    end
+local function valid_kind(s,kind)
+    return (kind=="free" and s.refreshRemaining>0) or (kind=="ticket" and can_use_ticket(s))
+end
 
-    local player_state = current_session.players[player_id]
-    if player_state == nil or player_state.submittedRawcode ~= nil or player_state.refreshRemaining < 1 then
-        return
+-- 房主只核准候选。用券者本机必须有匹配的确认意图，不能由房主替他人扣券。
+local function apply_refresh(parts, sender)
+    if sender~=HOST_PLAYER_ID then return end
+    local s, serial = refresh_target(parts,6)
+    if not s or s.prepared or serial~=s.serial+1 then return end
+    local kind = parts[5]
+    if not valid_kind(s,kind) then return end
+    local candidates, seen = split_text(parts[6],","), {}
+    if #candidates~=config.SETTINGS.candidateCount then return end
+    for _,code in ipairs(candidates) do
+        if seen[code] or not hero_pool.contains(code) then return end
+        seen[code]=true
     end
+    if get_candidate_signature(candidates)==get_candidate_signature(s.candidates) then return end
+    s.serial=serial
+    s.prepared={kind=kind,candidates=candidates}
+    if kind=="free" then complete_refresh(s,"ok") return end
+    if get_local_player_id()~=s.playerId then return end
+    local status="cancel"
+    if s.request==serial and s.intent=="ticket" and JiuDou.platform.kk then
+        local ok, result=pcall(JiuDou.platform.kk.consume,s.playerId,current_session.id,serial)
+        status = ok and result or "unknown"
+    end
+    broadcast(string.format("RECEIPT|%d|%d|%d|%s",current_session.id,s.playerId,serial,status))
+end
 
-    local refreshed_candidates = draw_candidates(player_state.candidates)
-    local refresh_remaining = player_state.refreshRemaining - 1
-    local refresh_message = string.format(
-        "REFRESH|%d|%d|%d|%s",
-        current_session.id,
-        player_state.playerId,
-        refresh_remaining,
-        table.concat(refreshed_candidates, ",")
-    )
-    apply_refresh(refresh_message, HOST_PLAYER_ID)
-    if sync_available then
-        sync.send_sync_data(SYNC_PREFIX, refresh_message)
-    end
+local function handle_refresh_request(parts,sender)
+    local s, serial = refresh_target(parts,5)
+    if not s or s.playerId~=sender or not is_local_host() or s.prepared or serial~=s.serial+1 or s.issued==serial then return end
+    local kind=parts[5]
+    if not valid_kind(s,kind) then return end
+    local candidates=draw_candidates(s.candidates)
+    s.issued=serial
+    broadcast(string.format("REFRESH|%d|%d|%d|%s|%s",current_session.id,s.playerId,serial,kind,table.concat(candidates,",")))
 end
 
 local function all_players_submitted(session)
     for player_index, player_id in ipairs(session.playerIds) do
-        if session.players[player_id].submittedRawcode == nil then
+        local state = session.players[player_id]
+        if not state.left and state.submittedRawcode == nil then
             return false
         end
     end
@@ -768,7 +862,8 @@ local function encode_final(session)
     local records = {}
     for player_index, player_id in ipairs(session.playerIds) do
         local player_state = session.players[player_id]
-        local result = random_spawn_result(player_id, player_state.submittedRawcode)
+        -- 保留 INIT 席位顺序，允许玩家在 FINAL 的传输途中离场。离场席位只占位，不建英雄。
+        local result = random_spawn_result(player_id, player_state.submittedRawcode or player_state.candidates[1])
         table.insert(records, string.format(
             "%d,%s,%d,%d,%d",
             result.playerId,
@@ -856,7 +951,7 @@ local function apply_final(message, sender_id)
             or player_state == nil
             or parsed_results[player_id] ~= nil
             or not contains_rawcode(player_state.candidates, rawcode)
-            or player_state.submittedRawcode ~= rawcode
+            or (not player_state.left and player_state.submittedRawcode ~= rawcode)
             or not is_valid_final_spawn_position(block_id, position_x, position_y) then
             print("选将 FINAL 含有非法英雄或出生坐标")
             return
@@ -878,22 +973,24 @@ local function apply_final(message, sender_id)
     local selection_results = {}
     for _, player_id in ipairs(current_session.playerIds) do
         local result = parsed_results[player_id]
-        local hero = hero_pool.get(result.rawcode)
-        local unit_id = rawcode_to_unit_id(result.rawcode)
-        if unit_id == nil then
-            print("选将 FINAL 含有无法转换的英雄 Rawcode")
-            return
-        end
+        if not current_session.players[player_id].left then
+            local hero = hero_pool.get(result.rawcode)
+            local unit_id = rawcode_to_unit_id(result.rawcode)
+            if unit_id == nil then
+                print("选将 FINAL 含有无法转换的英雄 Rawcode")
+                return
+            end
 
-        local hero_unit = jass.CreateUnit(jass.Player(player_id), unit_id, result.positionX, result.positionY, 270.0)
-        table.insert(selection_results, {
-            playerId = player_id,
-            hero = hero,
-            unit = hero_unit,
-            blockId = result.blockId,
-            positionX = result.positionX,
-            positionY = result.positionY,
-        })
+            local hero_unit = jass.CreateUnit(jass.Player(player_id), unit_id, result.positionX, result.positionY, 270.0)
+            table.insert(selection_results, {
+                playerId = player_id,
+                hero = hero,
+                unit = hero_unit,
+                blockId = result.blockId,
+                positionX = result.positionX,
+                positionY = result.positionY,
+            })
+        end
     end
 
     print(string.format("选将完成：session=%d，已创建 %d 名英雄", current_session.id, #selection_results))
@@ -919,10 +1016,23 @@ local function maybe_send_final()
 
     current_session.finalSent = true
     local final_message = encode_final(current_session)
-    apply_final(final_message, HOST_PLAYER_ID)
-    if sync_available then
+    if sync_available and #current_session.playerIds > 1 then
+        -- 房主也等同步回调后再建英雄，确保离场和 FINAL 在各端的处理顺序一致。
         sync.send_sync_data(SYNC_PREFIX, final_message)
+    else
+        apply_final(final_message, HOST_PLAYER_ID)
     end
+end
+
+--- 普通玩家离场后，立即重新检查其余玩家是否均已选定。
+---@param player_id integer 离场玩家编号
+function module.player_left(player_id)
+    if current_session == nil or current_session.completed then return end
+    local state = current_session.players[player_id]
+    if state == nil or state.left then return end
+    state.left = true
+    state.prepared, state.request, state.intent = nil,nil,nil
+    maybe_send_final()
 end
 
 local function apply_pick(message_parts, sender_id)
@@ -940,6 +1050,7 @@ local function apply_pick(message_parts, sender_id)
     local player_state = current_session.players[player_id]
     if player_state == nil
         or player_state.submittedRawcode ~= nil
+        or player_state.left or player_state.prepared
         or not contains_rawcode(player_state.candidates, rawcode) then
         return
     end
@@ -982,8 +1093,7 @@ local function apply_grant(message, sender_id)
 
     player_state.refreshRemaining = remaining
     if get_local_player_id() == player_id then
-        ui:set_refresh_text(string.format("刷新（%d）", math.max(remaining, 0)))
-        ui:set_refresh_enabled(remaining > 0)
+        update_controls(player_state)
     end
 end
 
@@ -995,7 +1105,9 @@ dispatch_message = function(message, sender_id)
     elseif message_type == "REFRESH_REQUEST" then
         handle_refresh_request(message_parts, sender_id)
     elseif message_type == "REFRESH" then
-        apply_refresh(message, sender_id)
+        apply_refresh(message_parts, sender_id)
+    elseif message_type == "RECEIPT" then
+        apply_receipt(message_parts, sender_id)
     elseif message_type == "PICK" then
         apply_pick(message_parts, sender_id)
     elseif message_type == "FINAL" then
@@ -1086,9 +1198,11 @@ function module.start(mode_selection, on_completed)
         local session_id = next_session_id
         next_session_id = next_session_id + 1
         local init_message = encode_init(session_id, player_ids)
-        apply_init(init_message, HOST_PLAYER_ID)
-        if sync_available then
+        -- 房主也等 INIT 回传，所有客户端在同一逻辑帧启动选将倒计时。
+        if sync_available and #player_ids > 1 then
             sync.send_sync_data(SYNC_PREFIX, init_message)
+        else
+            apply_init(init_message, HOST_PLAYER_ID)
         end
     else
         print("选将启动等待房主 INIT：当前客户端不是 Player(0)")

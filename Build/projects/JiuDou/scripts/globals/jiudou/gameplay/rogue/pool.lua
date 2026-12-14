@@ -24,15 +24,18 @@ local function collect(ids, state)
     return result
 end
 
-local function weighted_take(candidates, seed)
+local function weighted_take(candidates, seed, focus)
+    local function weight(id)
+        return config.get_effect(id).weight * (focus and focus[id] and 3 or 1)
+    end
     local total = 0
-    for _, effect_id in ipairs(candidates) do total = total + config.get_effect(effect_id).weight end
+    for _, effect_id in ipairs(candidates) do total = total + weight(effect_id) end
     if total <= 0 then return nil, seed end
     seed = next_random(seed)
     local roll = seed % total + 1
     local cumulative = 0
     for index, effect_id in ipairs(candidates) do
-        cumulative = cumulative + config.get_effect(effect_id).weight
+        cumulative = cumulative + weight(effect_id)
         if roll <= cumulative then
             table.remove(candidates, index)
             return effect_id, seed
@@ -48,6 +51,8 @@ local function signature(choices)
 end
 
 function module.draw(state, session_seed, serial, revision, previous_choices)
+    if state.talentPending then return nil end
+    local path = config.path(state.heroRawcode, state.specialization)
     local base_seed = math.abs(math.floor(tonumber(session_seed) or 1))
         + state.playerId * 100003 + serial * 1009 + revision * 97
     base_seed = base_seed % MODULUS
@@ -59,15 +64,18 @@ function module.draw(state, session_seed, serial, revision, previous_choices)
         local skill = collect(config.get_skill_ids(state.heroRawcode), state)
         local common = collect(config.get_common_ids(), state)
         local choices = {}
-        for _ = 1, 2 do
+        -- 专精槽、英雄槽、通用槽各自无放回抽取，刷新不跨分支。
+        local specialized = collect(path and path.ids, state)
+        if #specialized > 0 then choices[1], seed = weighted_take(specialized, seed) end
+        for _ = #choices + 1, 2 do
             local picked
-            picked, seed = weighted_take(skill, seed)
+            picked, seed = weighted_take(skill, seed, path and path.focus)
             if picked ~= nil then table.insert(choices, picked) end
         end
         local picked
         picked, seed = weighted_take(common, seed)
         if picked ~= nil then table.insert(choices, picked) end
-        local remaining = {}
+        local remaining = specialized
         for _, id in ipairs(skill) do table.insert(remaining, id) end
         for _, id in ipairs(common) do table.insert(remaining, id) end
         while #choices < 3 and #remaining > 0 do

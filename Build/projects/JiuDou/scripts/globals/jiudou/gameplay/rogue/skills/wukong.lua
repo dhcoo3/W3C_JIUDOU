@@ -5,6 +5,7 @@ local config = JiuDou.module("gameplay.rogue.config")
 local state_store = JiuDou.module("gameplay.rogue.state")
 local skill_damage = JiuDou.module("gameplay.combat.skill_damage")
 local damage_service = JiuDou.module("gameplay.combat.damage")
+local evolution = JiuDou.module("gameplay.evolution.main")
 
 local module = {}
 local lifecycle = JiuDou.core and JiuDou.core.lifecycle
@@ -15,8 +16,8 @@ local started = false
 local heroes = {}
 local combat_states = {}
 local monkey_owners = {}
+local assisting = {}
 local spell_trigger = nil
-local attack_trigger = nil
 local death_trigger = nil
 local stack_timer = nil
 local session_seed = 1
@@ -73,9 +74,9 @@ local function final_skill_damage(hero, attribute_id, multiplier_tenth)
     )
 end
 
-local function damage(hero, target, amount, damage_type)
+local function damage(hero, target, amount, damage_type, origin)
     if amount <= 0 or not is_alive(target) or not jass.IsUnitEnemy(target, jass.GetOwningPlayer(hero)) then return end
-    if not damage_service.deal(hero, target, amount, damage_type) then
+    if not damage_service.deal(hero, target, amount, damage_type, origin) then
         print("悟空技能伤害执行失败：UnitDamageTarget 参数不兼容")
     end
 end
@@ -111,7 +112,7 @@ local function cast_q(hero, level)
     local multiplier = runtime.damageMultiplierTenth[level] or runtime.damageMultiplierTenth[#runtime.damageMultiplierTenth]
     local amount = final_skill_damage(hero, runtime.damageAttribute, multiplier)
     local targets = sorted_enemies(hero, jass.GetUnitX(hero), jass.GetUnitY(hero), radius)
-    for index = 1, math.min(target_count, #targets) do damage(hero, targets[index], amount) end
+    for index = 1, math.min(target_count, #targets) do damage(hero, targets[index], amount, nil, "skill.A0W1") end
 end
 
 local function walkable_position(from_x, from_y, target_x, target_y, maximum_range)
@@ -137,21 +138,43 @@ local function walkable_position(from_x, from_y, target_x, target_y, maximum_ran
     return from_x, from_y
 end
 
+local mirror_strike
+
 local function cast_w(hero, level)
     local runtime = config.get_skill_runtime("H0W0", W_RAWCODE)
     local start_x, start_y = jass.GetUnitX(hero), jass.GetUnitY(hero)
     local target_x = type(jass.GetSpellTargetX) == "function" and jass.GetSpellTargetX() or start_x
     local target_y = type(jass.GetSpellTargetY) == "function" and jass.GetSpellTargetY() or start_y
-    local maximum_range = runtime.range + skill_value(hero, W_RAWCODE, "range_add")
+    local maximum_range = runtime.range + skill_value(hero, W_RAWCODE, "range_add") + skill_value(hero, W_RAWCODE, "slam_range")
     target_x, target_y = walkable_position(start_x, start_y, target_x, target_y, maximum_range)
     add_effect("Abilities\\Spells\\NightElf\\Blink\\BlinkCaster.mdl", start_x, start_y)
     jass.SetUnitPosition(hero, target_x, target_y)
     target_x, target_y = jass.GetUnitX(hero), jass.GetUnitY(hero)
     add_effect("Abilities\\Spells\\NightElf\\Blink\\BlinkTarget.mdl", target_x, target_y)
-    local radius = runtime.area + skill_value(hero, W_RAWCODE, "area_add")
+    local branch = evolution.branch(hero)
+    local radius = runtime.area + skill_value(hero, W_RAWCODE, "area_add") + evolution.area_bonus(hero, W_RAWCODE)
+    if branch == 1 then
+        add_effect("Abilities\\Spells\\Orc\\WarStomp\\WarStompCaster.mdl", target_x, target_y)
+    end
     local multiplier = runtime.damageMultiplierTenth[level] or runtime.damageMultiplierTenth[#runtime.damageMultiplierTenth]
     local amount = final_skill_damage(hero, runtime.damageAttribute, multiplier)
-    for _, target in ipairs(sorted_enemies(hero, target_x, target_y, radius)) do damage(hero, target, amount) end
+    amount = math.floor(amount * (100 + skill_value(hero, W_RAWCODE, "slam_power")) / 100)
+    if skill_value(hero, W_RAWCODE, "slam_origin") > 0 then
+        add_effect("Abilities\\Spells\\Orc\\WarStomp\\WarStompCaster.mdl", start_x, start_y)
+        for _, target in ipairs(sorted_enemies(hero, start_x, start_y, radius)) do
+            damage(hero, target, math.floor(amount / 2), nil, "skill.A0W2.origin")
+        end
+    end
+    local center = skill_value(hero, W_RAWCODE, "slam_center")
+    local targets = sorted_enemies(hero, target_x, target_y, radius)
+    for _, target in ipairs(targets) do
+        local dx, dy = jass.GetUnitX(target) - target_x, jass.GetUnitY(target) - target_y
+        local hit = dx * dx + dy * dy <= 180 * 180 and math.floor(amount * (100 + center) / 100) or amount
+        damage(hero, target, hit, nil, "skill.A0W2")
+    end
+    if is_alive(hero) and (branch == 2 or evolution.awakened(hero)) then
+        mirror_strike(hero, target_x, target_y, targets, branch)
+    end
 end
 
 local function deterministic_percent(sequence, hero, salt)
@@ -196,7 +219,7 @@ local function on_attack(hero, target)
         local multiplier = runtime.procDamageMultiplierTenth[level]
             or runtime.procDamageMultiplierTenth[#runtime.procDamageMultiplierTenth]
         local bonus = final_skill_damage(hero, runtime.procDamageAttribute, multiplier)
-        damage(hero, target, bonus, jass.DAMAGE_TYPE_NORMAL)
+        damage(hero, target, bonus, jass.DAMAGE_TYPE_NORMAL, "skill.A0W3")
         add_effect("Abilities\\Spells\\Other\\Stampede\\StampedeMissileDeath.mdl", jass.GetUnitX(target), jass.GetUnitY(target))
     end
 end
@@ -219,7 +242,49 @@ local function summon_monkeys(hero, x, y, count, duration, summon_rawcode)
     end
 end
 
+local function owned_monkeys(hero)
+    local result = {}
+    for summon, owner in pairs(monkey_owners) do
+        if (not hero or owner == hero) and is_alive(summon) then
+            table.insert(result, summon)
+        end
+    end
+    table.sort(result, function(a, b) return jass.GetHandleId(a) < jass.GetHandleId(b) end)
+    return result
+end
+
+mirror_strike = function(hero, x, y, targets, branch)
+    local runtime = config.get_skill_runtime("H0W0", R_RAWCODE)
+    if branch == 2 then
+        summon_monkeys(hero, x, y, evolution.CLONE_COUNT + skill_value(hero, W_RAWCODE, "clone_count"),
+            evolution.CLONE_SECONDS + skill_value(hero, W_RAWCODE, "clone_time"), runtime.summonRawcode)
+    end
+    local assist = skill_value(hero, W_RAWCODE, "clone_assist") > 0
+    if not evolution.awakened(hero) and not assist then return end
+    local monkeys = owned_monkeys(hero)
+    if #monkeys == 0 then
+        summon_monkeys(hero, x, y, 1, evolution.CLONE_SECONDS, runtime.summonRawcode)
+        monkeys = owned_monkeys(hero)
+    end
+    local amount = final_skill_damage(hero, runtime.summonDamageAttribute, runtime.summonDamageMultiplierTenth)
+    local count = math.min(assist and (evolution.awakened(hero) and 5 or 2) or evolution.STRIKE_LIMIT, #monkeys)
+    assisting[hero] = true
+    for i = 1, count do
+        local angle = 2 * math.pi * (i - 1) / count
+        local sx, sy = x + math.cos(angle) * 96, y + math.sin(angle) * 96
+        jass.SetUnitPosition(monkeys[i], sx, sy)
+        add_effect("Abilities\\Spells\\Orc\\MirrorImage\\MirrorImageCaster.mdl", sx, sy)
+        jass.IssuePointOrder(monkeys[i], "attack", x, y)
+        for _, target in ipairs(targets) do
+            if is_alive(target) then damage(hero, target, amount, jass.DAMAGE_TYPE_NORMAL, "skill.A0W2.clone") end
+        end
+    end
+    assisting[hero] = nil
+end
+
 local function on_kill(hero, dying)
+    -- 分身伤害归属主人，但不能在同一伤害调用栈再次通过击杀召唤。
+    if assisting[hero] then return end
     local level = ability_level(hero, R_ID)
     if level <= 0 then return end
     local runtime = config.get_skill_runtime("H0W0", R_RAWCODE)
@@ -235,27 +300,26 @@ end
 
 local function on_monkey_attack(monkey, target)
     local owner = monkey_owners[monkey]
-    if owner == nil or not is_alive(owner) then return end
-    local level = ability_level(owner, R_ID)
-    if level <= 0 then return end
+    if owner == nil or assisting[owner] or not is_alive(owner) then return end
+    -- 追影和觉醒唤出的短时分身不要求已学会击杀召唤被动。
     local runtime = config.get_skill_runtime("H0W0", R_RAWCODE)
     local amount = final_skill_damage(owner, runtime.summonDamageAttribute, runtime.summonDamageMultiplierTenth)
-    damage(owner, target, amount, jass.DAMAGE_TYPE_NORMAL)
+    amount = math.floor(amount * (100 + skill_value(owner, W_RAWCODE, "clone_power")) / 100)
+    assisting[owner] = true
+    damage(owner, target, amount, jass.DAMAGE_TYPE_NORMAL, "skill.A0W4")
+    assisting[owner] = nil
 end
 
 local function register_events()
     spell_trigger = jass.CreateTrigger()
-    attack_trigger = jass.CreateTrigger()
     death_trigger = jass.CreateTrigger()
     if runtime_scope ~= nil then
         resource_api.trigger(runtime_scope, spell_trigger)
-        resource_api.trigger(runtime_scope, attack_trigger)
         resource_api.trigger(runtime_scope, death_trigger)
     end
     for player_id = 0, 15 do
         local player = jass.Player(player_id)
         jass.TriggerRegisterPlayerUnitEvent(spell_trigger, player, jass.EVENT_PLAYER_UNIT_SPELL_EFFECT, nil)
-        jass.TriggerRegisterPlayerUnitEvent(attack_trigger, player, jass.EVENT_PLAYER_UNIT_ATTACKED, nil)
         jass.TriggerRegisterPlayerUnitEvent(death_trigger, player, jass.EVENT_PLAYER_UNIT_DEATH, nil)
     end
     jass.TriggerAddAction(spell_trigger, function()
@@ -266,19 +330,19 @@ local function register_events()
         if ability_id == Q_ID then cast_q(hero, level)
         elseif ability_id == W_ID then cast_w(hero, level) end
     end)
-    jass.TriggerAddAction(attack_trigger, function()
-        local hero = type(jass.GetAttacker) == "function" and jass.GetAttacker() or nil
-        local target = type(jass.GetAttackedUnitBJ) == "function" and jass.GetAttackedUnitBJ() or jass.GetTriggerUnit()
-        if hero ~= nil and monkey_owners[hero] ~= nil then
-            on_monkey_attack(hero, target)
-            return
-        end
-        if hero == nil or not heroes[hero] then return end
-        on_attack(hero, target)
+    local bus = JiuDou.core.events
+    local hit = bus.on("combat.basic_hit", function(report)
+        local hero, target = report.source, report.target
+        if monkey_owners[hero] then on_monkey_attack(hero, target)
+        elseif heroes[hero] then on_attack(hero, target) end
     end)
+    if runtime_scope then runtime_scope:own(function() bus.off(hit) end) end
     jass.TriggerAddAction(death_trigger, function()
         local dying = type(jass.GetDyingUnit) == "function" and jass.GetDyingUnit() or jass.GetTriggerUnit()
-        if dying ~= nil then monkey_owners[dying] = nil end
+        if dying and monkey_owners[dying] then
+            damage_service.unregister_attack_source(dying)
+            monkey_owners[dying] = nil
+        end
         local hero = type(jass.GetKillingUnit) == "function" and jass.GetKillingUnit() or nil
         if hero == nil or not heroes[hero] then return end
         on_kill(hero, dying)
@@ -303,7 +367,13 @@ end
 function module.start(hero_results, seed)
     if started then return false end
     runtime_scope = lifecycle and lifecycle.acquire("rogue.skills.wukong", function()
-        started, spell_trigger, attack_trigger, death_trigger, stack_timer = false, nil, nil, nil, nil
+        for _, summon in ipairs(owned_monkeys()) do
+            damage_service.unregister_attack_source(summon)
+            jass.RemoveUnit(summon)
+        end
+        heroes, combat_states, monkey_owners, assisting = {}, {}, {}, {}
+        attack_sequence, kill_sequence = 0, 0
+        started, spell_trigger, death_trigger, stack_timer = false, nil, nil, nil
     end) or nil
     started = true
     session_seed = math.max(1, math.floor(tonumber(seed) or 1))

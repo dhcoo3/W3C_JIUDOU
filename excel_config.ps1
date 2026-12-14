@@ -1,10 +1,44 @@
-Set-StrictMode -Version Latest
+﻿Set-StrictMode -Version Latest
 
 # Workbook metadata is reused because several configurations read multiple sheets
 # from the same xlsx file during a single generator run.
 $script:XlsxWorkbookMetadataCache = @{}
 $script:XlsxColumnIndexCache = @{}
 $script:ExcelTypeDescriptorCache = @{}
+
+# Keep one read-only snapshot per workbook for all sheets in this generator run.
+# Excel/WPS can keep a writable handle open even after saving the file.
+$script:XlsxSnapshots = @{}
+
+function Open-XlsxSnapshot {
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    Add-Type -AssemblyName System.IO.Compression
+    $fullPath = [System.IO.Path]::GetFullPath($Path)
+    if (-not $script:XlsxSnapshots.ContainsKey($fullPath)) {
+        $share = [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete
+        $inputStream = [System.IO.File]::Open($fullPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, $share)
+        $copy = [System.IO.MemoryStream]::new()
+        try {
+            $stamp = [System.IO.File]::GetLastWriteTimeUtc($fullPath)
+            $inputStream.CopyTo($copy)
+            if ($copy.Length -ne $inputStream.Length -or $stamp -ne [System.IO.File]::GetLastWriteTimeUtc($fullPath)) {
+                throw "Workbook changed during read. Finish saving and retry: $fullPath"
+            }
+            $script:XlsxSnapshots[$fullPath] = $copy.ToArray()
+        } finally {
+            $inputStream.Dispose()
+            $copy.Dispose()
+        }
+    }
+    $stream = [System.IO.MemoryStream]::new($script:XlsxSnapshots[$fullPath], $false)
+    try {
+        return [System.IO.Compression.ZipArchive]::new($stream, [System.IO.Compression.ZipArchiveMode]::Read, $false)
+    } catch {
+        $stream.Dispose()
+        throw
+    }
+}
 
 function Get-XlsxZipEntryText {
     param(
@@ -337,8 +371,7 @@ function Read-ExcelObjectTable {
         throw "找不到 Excel 配置源：$Path"
     }
 
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $archive = [System.IO.Compression.ZipFile]::OpenRead($Path)
+    $archive = Open-XlsxSnapshot $Path
     try {
         $rows = Read-XlsxCellRows $archive $Path $SheetName
         if (-not $rows.ContainsKey(3)) {
@@ -446,8 +479,7 @@ function Read-ExcelTypedRows {
         throw "找不到 Excel 配置源：$Path"
     }
 
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $archive = [System.IO.Compression.ZipFile]::OpenRead($Path)
+    $archive = Open-XlsxSnapshot $Path
     try {
         $rows = Read-XlsxCellRows $archive $Path $SheetName
         if (-not $rows.ContainsKey(3)) {

@@ -12,24 +12,28 @@ module.ids = {
     "moveSpeed",
     "attack_speed_percent",
     "basic_attack_bonus_percent",
+    "skill_damage_percent",
     "health_amplification_percent",
+    "hit_percent",
+    "dodge_percent",
+    "basic_crit_percent",
+    "skill_crit_percent",
+    "basic_crit_damage_percent",
+    "skill_crit_damage_percent",
+    "mana_regen",
+    "lifesteal_percent",
+    "armor_penetration",
+    "damage_reduction_percent",
+    "lumber_drop_bonus_percent",
+    "kill_bonus_percent",
 }
 
 --- 创建一份完整的零值属性表。
 ---@return table<string, integer> values
 function module.empty()
-    return {
-        strength = 0,
-        agility = 0,
-        intelligence = 0,
-        attack = 0,
-        health = 0,
-        armor = 0,
-        moveSpeed = 0,
-        attack_speed_percent = 0,
-        basic_attack_bonus_percent = 0,
-        health_amplification_percent = 0,
-    }
+    local values = {}
+    for _, id in ipairs(module.ids) do values[id] = 0 end
+    return values
 end
 
 --- 仅保留项目支持的属性字段，并将所有值规范为整数。

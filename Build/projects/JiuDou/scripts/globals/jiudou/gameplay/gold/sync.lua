@@ -1,5 +1,5 @@
 --- 金币同步适配层。
---- 房主广播已经结算的原生金币绝对余额，所有客户端执行相同的 SetPlayerState。
+--- 房主广播已经结算的金币增减额，所有客户端执行相同的 SetPlayerState。
 local jass = J.Common
 local platform_sync = JiuDou.module("platform.sync")
 
@@ -70,9 +70,7 @@ end
 function module.broadcast(message)
     if platform_sync.is_available() then
         platform_sync.send_sync_data(PREFIX, message)
-        if module.is_host() and callback ~= nil then
-            callback(message, 0)
-        end
+        -- 必须等待房主也收到同一消息，再按相同顺序处理锻造、购买和奖励。
         return true
     end
     if callback ~= nil then

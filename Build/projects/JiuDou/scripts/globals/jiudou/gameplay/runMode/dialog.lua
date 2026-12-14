@@ -2,6 +2,7 @@
 --- 负责房主弹窗、按钮回调和返回导航，不处理同步或玩法初始化。
 local jass = J.Common
 local config = JiuDou.module("gameplay.runMode.config")
+local archive = JiuDou.module("platform.archive")
 
 local M = {}
 local HOST_PLAYER_ID = 0
@@ -84,7 +85,7 @@ end
 show_root = function()
     M.close()
     current_dialog = jass.DialogCreate()
-    jass.DialogSetMessage(current_dialog, "请选择游戏模式")
+    jass.DialogSetMessage(current_dialog, "请选择游戏模式|n" .. archive.status(HOST_PLAYER_ID))
     add_button("PVE", show_pve)
     add_button("PVP", show_pvp)
     if is_single_human_player() then
@@ -99,13 +100,16 @@ end
 show_pve = function()
     M.close()
     current_dialog = jass.DialogCreate()
-    jass.DialogSetMessage(current_dialog, "请选择PVE模式")
-    add_button("普通模式", function()
+    local limit = archive.limit()
+    jass.DialogSetMessage(current_dialog, "房主可选第 1–" .. limit .. " 关|n" .. archive.status(HOST_PLAYER_ID))
+    add_button("普通 · 第 1–10 关", function()
         show_pve_level(config.MODE_ID.PVE_NORMAL)
     end)
-    add_button("困难模式", function()
-        show_pve_level(config.MODE_ID.PVE_HARD)
-    end)
+    if limit > 10 then
+        add_button("困难 · 第 11–20 关", function()
+            show_pve_level(config.MODE_ID.PVE_HARD)
+        end)
+    end
     add_button("返回", show_root)
     bind_dialog_event()
     display_dialog(current_dialog, true)
@@ -116,11 +120,13 @@ show_pve_level = function(mode_id)
     local mode_name = config.get_mode_name(config.CATEGORY_PVE, mode_id)
     M.close()
     current_dialog = jass.DialogCreate()
-    jass.DialogSetMessage(current_dialog, "请选择" .. mode_name .. "等级")
+    jass.DialogSetMessage(current_dialog, mode_name .. " · 每局挑战一关|n" .. archive.status(HOST_PLAYER_ID))
 
     while level <= config.LEVEL_MAX do
         local selected_level = level
-        add_button(tostring(selected_level) .. "级", function()
+        local stage = (mode_id - 1) * config.LEVEL_MAX + level
+        if stage > archive.limit() then break end
+        add_button("第 " .. stage .. " 关", function()
             publish_selection(config.CATEGORY_PVE, mode_id, selected_level)
         end)
         level = level + 1
