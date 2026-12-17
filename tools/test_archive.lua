@@ -20,8 +20,8 @@ JiuDou.platform.sync={
     get_sync_data=function() return payload end, get_sync_player=function() return seat end,
     send_sync_data=function(p,text) assert(p==packet) sent[#sent+1]=text return true end,
 }
-local heroStore, rejectHero, eventRaw, rejectEvent
-local books,changes={},0
+local heroStore, rejectHero, eventRaw, rejectEvent, perPlayer
+local books,equipment,changes,eqChanges,rejectItems
 local accounts, accountWrites, rejectAccount, startTime = {}, 0, false, 1700000000
 local api={
     RequestExtraIntegerData=function(code,i)
@@ -32,12 +32,15 @@ local api={
         if code==93 then return "" end
         if code==5 and key=="JT1EVT" then return eventRaw end
         if code==5 and key:sub(1,4)=="JT1H" then
+            assert(key=="JT1HERO")
+            if perPlayer then return perPlayer[i] or "" end
             if heroStore then return heroStore[key] or "" end
             return nil
         end
         if code==5 and key=="JT1ACH" then return nil end
         if code==5 and key=="JT1ACC" then return accounts[active[i]] or "" end
-        if code==5 and key=="JT1REL" then return books[active[i]] or "" end
+        if code==5 and key=="JT1RXP" then return books[active[i]] or "" end
+        if code==5 and key=="JT1EQP" then return equipment[active[i]] or "" end
         assert(code==5 and key==(test and "JT1PVE" or "JD1PVE") and not failures[i])
         local value=db[active[i]]
         if value=="exception" then error("read") end
@@ -54,7 +57,9 @@ local api={
             return true
         end
         if key and key:sub(1,4)=="JT1H" then
-            assert(code==4 and test and heroStore and i==0 and not ai[i])
+            assert(code==4 and test and key=="JT1HERO" and not ai[i])
+            if perPlayer then perPlayer[i]=value return true end
+            assert(heroStore and i==0)
             if key==rejectHero then return false end
             heroStore[key]=value
             return true
@@ -66,10 +71,18 @@ local api={
             if accepted then accounts[active[i]]=value end
             return accepted
         end
-        if key=="JT1REL" then
+        if key=="JT1RXP" then
             assert(code==4 and test and not failures[i] and not ai[i])
             changes=changes+1
+            if rejectItems==key then return false end
             if accepted then books[active[i]]=value end
+            return accepted
+        end
+        if key=="JT1EQP" then
+            assert(code==4 and test and not failures[i] and not ai[i])
+            eqChanges=eqChanges+1
+            if rejectItems==key then return false end
+            if accepted then equipment[active[i]]=value end
             return accepted
         end
         assert(code==4 and key=="JT1PVE" and not failures[i] and not ai[i])
@@ -78,7 +91,8 @@ local api={
         return accepted
     end,
 }
-local catalog=load_module("gameplay/adventure/catalog")
+load_module("gameplay/adventure/catalog")
+load_module("gameplay/meta/items")
 load_module("gameplay/meta/cultivation")
 load_module("gameplay/meta/achievements")
 load_module("gameplay/event/rules")
@@ -93,6 +107,7 @@ local cfg=load_module("gameplay/runMode/config")
 local function reset(users,store)
     active,db,failures,ai,writes=users or {[0]="A"},store or {},{},{},{}
     accounts,accountWrites,rejectAccount,startTime={},0,false,1700000000
+    books,equipment,changes,eqChanges,rejectItems={},{},0,0,nil
     test,accepted=true,true
     JiuDou.runtime.japi=api
 end
@@ -135,8 +150,9 @@ local function settle(stage,opts)
     for i in pairs(active) do
         if opts.absent~=i then heroes[#heroes+1]={playerId=i} end
         data.elapsed=opts.elapsed or 100
-        data.players[i]={left=opts.left==i,deaths=opts.deaths or 3,heroCode=opts.hero,branch=opts.branch,
-            blessingKeys={"ice","chaos"},rareCardIds=opts.rare,breakthroughRoute=opts.route,catalog=opts.catalog,bossCount=opts.count or 0}
+        data.players[i]={left=opts.left==i,deaths=opts.deaths or 3,heroCode=opts.roster and opts.roster[i] or opts.hero,branch=opts.branch,
+            equipmentSeen=opts.gearBySeat and opts.gearBySeat[i] or opts.equipment or {},
+            relicSeen=opts.relicBySeat and opts.relicBySeat[i] or opts.relic or {},bossCount=opts.count or 0}
     end
     data.runId=assert(archive.begin_run(813,"test",heroes))
     assert(data.runId==archive.get_profile(0).runId and not archive.begin_run(813,"test",heroes))
@@ -240,22 +256,19 @@ JDTestLog=function() end
 settle(1)
 assert(#writes==0)
 JDTestLog=nil
--- 只有留在场上的胜利玩家可提交图鉴，跨局拥有两个组件不等于已在一局激活。
-reset({[0]="A","B"},{A="1",B="1"})
-local one=catalog.encode({[1]=true},{})
-local two=catalog.encode({[2]=true},{})
-local pair=catalog.encode({[1]=true,[2]=true},{[1]=true})
+local one,pair={[1]=true},{[1]=true,[2]=true}
 -- 同队的首通、跳关、重打、离开和未入局资格互不影响。贡献仅作观察。
 reset({[0]="A","B","C","D","E"},{A="3",B="1",C="8",D="3",E="3"})
 prepare()
-local group=settle(4,{catalog=pair,left=3,absent=4})
-assert(#writes==1 and db.A=="4" and books.A==pair and books.C==pair and changes==2)
+local group=settle(4,{relic=pair,equipment=one,left=3,absent=4})
+assert(#writes==1 and db.A=="4" and books.A and books.C and changes==2)
+assert(equipment.A and equipment.C and eqChanges==2)
 assert(not books.B and not books.D and not books.E)
 assert(accountWrites==2 and accounts.A and accounts.C and not accounts.B and not accounts.D and not accounts.E)
 local r=archive.get_receipt(0)
 assert(r.reason=="合格首通" and r.before==3 and r.after==4 and r.bossCount==0 and r.eligible)
-assert(r.addedItems==2 and r.addedBonds==1 and r.bookSubmitted and r.progressSubmitted)
-assert(archive.get_profile(0).cleared==3 and archive.relics(0).count==0)
+assert(r.relicGain==2 and r.equipmentGain==1 and r.relicSubmitted and r.progressSubmitted)
+assert(archive.get_profile(0).cleared==3 and archive.get_profile(0).relic.xp[1]==0)
 assert(archive.get_receipt(1).reason=="跳关陪练" and archive.get_receipt(2).reason=="合格重打")
 assert(archive.get_receipt(3).reason=="提前离场" and archive.get_receipt(4).reason=="未参战")
 r.reason="dirty"
@@ -268,9 +281,9 @@ reset({[0]="A","B"})
 books,changes={},0
 prepare("bookMismatch")
 assert(not archive.get_receipt(0))
-settle(1,{catalog=one})
-assert(#writes==2 and changes==1 and books.A==one and not books.B)
-assert(archive.get_receipt(1).bookStatus=="图鉴已保护")
+settle(1,{relic=one,equipment=one})
+assert(#writes==2 and changes==1 and books.A and not books.B)
+assert(archive.get_receipt(1).relicStatus=="遗物档已保护" and eqChanges==2)
 -- 同一玩家的进度提交异常，图鉴仍单独提交且不重复写。
 reset()
 books,changes={},0
@@ -280,40 +293,83 @@ api.RequestExtraBooleanData=function(code,id,key,...)
     if code==4 and key=="JT1PVE" then error("cloud") end
     return original(code,id,key,...)
 end
-settle(1,{catalog=pair})
-assert(archive.get_receipt(0).progressSubmitted==false and archive.get_receipt(0).bookSubmitted)
-assert(not db.A and books.A==pair and changes==1)
+settle(1,{relic=pair})
+assert(archive.get_receipt(0).progressSubmitted==false and archive.get_receipt(0).relicSubmitted)
+assert(not db.A and books.A and changes==1)
 api.RequestExtraBooleanData=original
 reset({[0]="A","B"},{A="1",B="1"})
 books,changes={},0
 for _,reason in ipairs({"WIPE","TIMEOUT","ABORT"}) do
     prepare()
-    settle(1,{outcome=reason,catalog=one})
+    settle(1,{outcome=reason,relic=one,equipment=pair})
 end
-assert(changes==0)
+assert(changes==0 and eqChanges==0)
 prepare()
-settle(1,{left=1,catalog=one})
+settle(1,{left=1,relic=one})
 assert(changes==1 and not books.B and #writes==0)
 prepare()
-settle(1,{left=1,catalog=two})
+settle(1,{left=1,relic=pair})
+assert(changes==1 and archive.get_receipt(0).relicStatus=="遗物本场已记录")
+startTime=startTime+1
 prepare()
-assert(archive.relics(0).count==2 and archive.relics(0).groups==0)
-settle(1,{left=1,catalog=pair})
+assert(archive.get_profile(0).relic.xp[1]==1 and archive.get_profile(0).relic.xp[2]==0)
+settle(1,{left=1,relic=pair})
+assert(archive.get_receipt(0).relicUpgrades==1)
+startTime=startTime+1
 prepare()
-assert(archive.relics(0).power==45)
-settle(1,{left=1,catalog=pair})
+assert(archive.get_profile(0).relic.xp[1]==2 and archive.get_profile(0).relic.xp[2]==1)
+settle(1,{left=1,relic=pair})
 assert(changes==3)
 books.A="invalid"
 prepare()
-assert(not archive.relics(0))
-settle(1,{catalog=pair,left=1})
+assert(not archive.get_profile(0).relic)
+settle(1,{relic=pair,left=1,equipment=pair})
+assert(eqChanges==1)
 assert(books.A=="invalid" and changes==3)
 books.A=nil
 prepare()
 archive.disqualify()
-settle(1,{catalog=pair})
+settle(1,{relic=pair})
 assert(changes==3)
-print("PASS relic journal: win only, left, union, same-match bond, dirty data, disqualification")
+reset()
+rejectItems="JT1EQP"
+prepare()
+local pending=settle(1,{relic=one,equipment=pair}).players[0].receipt
+assert(pending.relicSubmitted and pending.equipmentStatus:find("未确认") and books.A and not equipment.A)
+reset({[0]="A","B"})
+eventRaw=""
+prepare()
+local duo=settle(1,{gearBySeat={[0]=pair,[1]={[35]=true}},relicBySeat={[0]=one,[1]={[36]=true}}})
+assert(JiuDou.platform.settlement.commit_event(duo.runId,0))
+assert(eqChanges==2 and changes==2)
+eventRaw=nil
+prepare()
+local firstSeat,secondSeat=archive.get_profile(0),archive.get_profile(1)
+assert(firstSeat.equipment.xp[1]==1 and firstSeat.equipment.xp[35]==0 and firstSeat.relic.xp[36]==0)
+assert(secondSeat.equipment.xp[35]==1 and secondSeat.equipment.xp[1]==0 and secondSeat.relic.xp[36]==1)
+assert(firstSeat.relic.xp[1]==1 and secondSeat.relic.xp[1]==0)
+reset()
+local allGear,allRelics={},{}
+for i=1,36 do
+    if i<36 then allGear[i]=true end
+    allRelics[i]=true
+end
+for n=1,101 do
+    startTime=startTime+1
+    prepare()
+    local before=JiuDou.gameplay.meta.cultivation.view(0)
+    assert(before.collectionPower==71*math.floor((n-1)/2))
+    local info=settle(1,{relic=allRelics,equipment=allGear}).players[0].receipt
+    if n<=100 then
+        assert(info.equipmentGain==35 and info.relicGain==36)
+        assert(info.equipmentUpgrades==(n%2==0 and 35 or 0) and info.relicUpgrades==(n%2==0 and 36 or 0))
+    else
+        assert(not info.relicSubmitted and not info.equipmentSubmitted and eqChanges==100 and changes==100)
+        local s=before.collectionStats
+        assert(s.attack==1650 and s.health==1750 and s.strength==50 and s.agility==50 and s.intelligence==50)
+    end
+end
+print("PASS item mastery: independent records, protected reads, replay, 100 clears, 3550 power, cap")
 -- 真实存档→个人结算→再次准备。每轮均调用两次 settle，确保重入无额外写入。
 local cultivation = JiuDou.gameplay.meta.cultivation
 local codec = JiuDou.platform.archive_codec
@@ -324,7 +380,7 @@ for win = 1,18 do
     prepare()
     local before = cultivation.view(0)
     assert(before.available and before.wins==win-1 and before.xp==math.min(1000,(win-1)*60))
-    local data=settle(1,{catalog=pair})
+    local data=settle(1,{relic=pair})
     local rec=data.players[0].receipt
     assert(rec.accountSubmitted and rec.winsAfter==win and rec.levelBefore==before.level)
     assert(rec.xpGain==(win<=16 and 60 or win==17 and 40 or 0))
@@ -345,17 +401,17 @@ reset()
 books={}
 rejectAccount=true
 prepare()
-local rec=settle(1,{catalog=pair}).players[0].receipt
-assert(rec.accountSubmitted==false and rec.progressSubmitted and rec.bookSubmitted and not accounts.A)
+local rec=settle(1,{relic=pair}).players[0].receipt
+assert(rec.accountSubmitted==false and rec.progressSubmitted and rec.relicSubmitted and not accounts.A)
 accounts.A="damaged"
 prepare()
-rec=settle(2,{catalog=pair}).players[0].receipt
+rec=settle(2,{relic=pair}).players[0].receipt
 assert(rec.accountStatus=="修行档已保护" and rec.progressSubmitted and accounts.A=="damaged" and accountWrites==1)
 reset()
 books.A="invalid"
 prepare()
-rec=settle(1,{catalog=one}).players[0].receipt
-assert(rec.accountSubmitted and rec.bookStatus=="图鉴已保护")
+rec=settle(1,{relic=one}).players[0].receipt
+assert(rec.accountSubmitted and rec.relicStatus=="遗物档已保护")
 startTime=0
 prepare()
 rec=settle(1).players[0].receipt
@@ -391,98 +447,75 @@ for _,opts in ipairs({{left=0},{outcome="WIPE"},{kills=8},{absent=0}}) do
     play(3,1,30,1,opts)
     assert(not next(heroStore))
 end
-local first=play(3,1,125.25,1,{catalog=pair,route=363,rare={"T_wing_burst"}})
-assert(first.heroSubmitted and first.heroBookSubmitted and first.heroPoints==1)
-assert(archive.hero_profile(0).points[1]==0)
-local h=history()
-assert(h.points[1]==1 and h[1][1].ticks==501 and h[1][1].first==2 and h[1][1].second==9)
-assert(h[1][1].rare==1 and h[1][1].route==363 and h[1][1].bond==1)
-assert(#heroStore.JT1HW==60 and #heroStore.JT1HERO==30)
-assert(not JiuDou.platform.archive_codec.decode_hero(3,heroStore.JT1HW))
-assert(not play(3,1,100,0,{retry=true}).heroSubmitted and history().points[1]==1)
-play(3,1,99.5,3)
-play(3,1,120,0)
-play(2,1,40,0)
-h=history()
-assert(h[1][1].wins==4 and h[1][1].ticks==398 and h[1][1].deaths==0 and h[1][1].route==0)
-assert(play(3,2,112,2).doubleMastery)
-assert(not play(4,1,151,3).heroBookSubmitted)
-h=history()
-assert(h.points[1]==5 and h[1][1].stage==4 and h[1][1].deaths==3 and h[1][2].wins==1)
-heroStore.JT1HN="broken"
-local other=play(5,1,50,1,{hero="H0N0"})
-assert(not other.heroSubmitted and other.heroBookSubmitted and heroStore.JT1HN=="broken")
+local first=play(3,1,125.25,1,{relic=pair})
+assert(first.heroBookSubmitted and first.heroGain==10 and first.heroXP==10)
+assert(archive.hero_profile(0).xp[1]==0 and history().xp[1]==10)
+assert(#heroStore.JT1HERO==34 and not codec.decode_hero(2,heroStore.JT1HERO))
+assert(not play(3,1,100,0,{retry=true}).heroBookSubmitted and history().xp[1]==10)
+for n=2,100 do
+    local got=play(3,n%2+1,100,1)
+    assert(got.heroXP==n*10 and got.heroLevel==math.floor(n/10))
+    if n%10==0 then assert(got.heroBookStatus:find("升至 Lv."..math.floor(n/10),1,true)) end
+    local level,progress,left=heroesModule.progress(got.heroXP)
+    assert(level==math.floor(n/10) and progress==(n==100 and 100 or n*10%100))
+    if n==33 then assert(left==7 and level==3 and progress==30) end
+    if n==100 then assert(left==0) end
+end
+local cap=heroStore.JT1HERO
+assert(not play(4,1,151,3).heroBookSubmitted and heroStore.JT1HERO==cap)
+assert(heroesModule.hint(0,"H0W0"):find("已满级"))
+assert(play(4,2,120,0,{hero="H0N0"}).heroXP==10)
+assert(history().xp[2]==10 and history().xp[1]==1000)
+assert(not codec.encode_hero(1,{0,0,0,1001,stamp=history().xp.stamp}))
+assert(not codec.decode_hero(1,cap:sub(1,-2).."!"))
+heroesModule.list[5]={code="QA"}
+assert(codec.decode_hero(1,cap)[5]==0)
+heroesModule.list[5]=nil
+local settlement=JiuDou.platform.settlement
+eventRaw=""
 rejectHero="JT1HERO"
-other=play(5,2,200,0,{hero="H0B0"})
-assert(other.heroSubmitted and other.heroBookSubmitted==false and history().points[3]==0)
+local failed=play(4,2,120,0,{hero="H0B0"})
+assert(failed.heroBookSubmitted==false and failed.heroBookStatus:find("未确认"))
+assert(settlement.commit_event(failed.runId,0).count==1 and not settlement.commit_event(failed.runId,0))
+assert(history().xp[3]==0)
 rejectHero=nil
 heroStore.JT1HERO="invalid"
-other=play(4,2,200,0,{hero="H0E0"})
-assert(other.heroSubmitted and not other.heroBookSubmitted and not history().points)
-assert(heroStore.JT1HERO=="invalid" and history()[4][2].stage==4)
-local dmg,life=heroesModule.bonus({1,2,3,4})
-assert(dmg==40 and life==20)
-dmg,life=heroesModule.bonus({5,5,5,5})
-assert(dmg==100 and life==100)
-print("PASS hero archives: hero records, stars, best runs, duplicates, isolated keys")
--- 活动提交后图鉴回执中断，跨周也能补记，且不得在图鉴回写时加第二次。
-do
-    reset()
-    heroStore,books,eventRaw={},{}, ""
-    prepare()
-    local data=settle(1,{hero="H0W0",branch=1})
-    rejectHero="JT1HERO"
-    local settlement=JiuDou.platform.settlement
-    local reward=assert(settlement.commit_event(data.runId,0))
-    assert(reward.count==1 and reward.points==2 and reward.gain==1)
-    assert(archive.get_receipt(0).eventBookSubmitted==false)
-    assert(not settlement.commit_event(data.runId,0))
-    assert(JiuDou.platform.archive_codec.decode_hero(1,heroStore.JT1HERO)[1]==1)
-    rejectHero=nil
-    startTime=startTime+7*86400
-    prepare()
-    assert(archive.hero_profile(0).points[1]==2 and archive.hero_profile(0).repair)
-    data=settle(1,{hero="H0N0",branch=2})
-    rejectEvent=true
-    local saved=eventRaw
-    assert(not settlement.commit_event(data.runId,0) and eventRaw==saved)
-    assert(not archive.get_receipt(0).eventAccepted)
-    rejectEvent=false
-    startTime=startTime+1
-    prepare()
-    local savedBook=archive.hero_profile(0)
-    assert(savedBook.points[1]==2 and savedBook.points[2]==1 and not savedBook.repair)
-    data=settle(1,{hero="H0N0",branch=1})
-    reward=assert(settlement.commit_event(data.runId,0))
-    assert(reward.count==1 and reward.points==3 and reward.gain==1)
-    -- 个人英雄以主线结算时的合法专精为准，公共战报在换场后即使被修改也不能改变奖励。
-    startTime=startTime+1
-    prepare()
-    data=settle(1,{hero="H0N0",branch=2})
-    data.players[0].heroCode="H0W0"
-    data.players[0].receipt.heroIndex=1
-    reward=assert(settlement.commit_event(data.runId,0))
-    local targets=assert(codec.decode_event(eventRaw))
-    assert(targets.hero==2 and targets.points==5 and reward.gain==1,"event target must use the frozen main hero")
-    local mirror=assert(codec.decode_hero(1,heroStore.JT1HERO))
-    assert(mirror[1]==2 and mirror[2]==5 and mirror[3]==0 and mirror[4]==0)
-    -- 满星重打不转给其他英雄，不重复写英雄图鉴。更换专精仍是同一英雄。
-    startTime=startTime+1
-    prepare()
-    data=settle(1,{hero="H0N0",branch=1})
-    local full=heroStore.JT1HERO
-    reward=assert(settlement.commit_event(data.runId,0))
-    assert(reward.gain==0 and reward.count==3 and reward.tier==1 and heroStore.JT1HERO==full)
-    local sameRun,previous=data.runId,eventRaw
-    prepare()
-    data=settle(1,{hero="H0N0",branch=1})
-    assert(data.runId==sameRun and not settlement.commit_event(data.runId,0) and eventRaw==previous)
-    startTime=startTime+1
-    prepare()
-    data=settle(1,{hero="H0N0",branch=0})
-    assert(not settlement.commit_event(data.runId,0) and eventRaw==previous)
-    heroStore,eventRaw=nil,nil
-end
+local bad=play(4,2,120,0,{hero="H0E0"})
+assert(not bad.heroBookSubmitted and not history().xp and heroStore.JT1HERO=="invalid")
+-- 独立构造 v1 已签校验旧包，巡界已记目标但图鉴尚未镜像。
+local tag=codec.hero_stamp(codec.run_id(startTime,9,"old"))
+local body="11"..tag.."1025"
+local a,b=1,0
+for k=1,#body do a=(a+body:byte(k))%65521 b=(b+a)%65521 end
+heroStore.JT1HERO=body..string.format("%04x%04x",b,a)
+eventRaw="broken"
+local oldBook=heroStore.JT1HERO
+assert(not play(4,1,120,0).heroBookSubmitted and heroStore.JT1HERO==oldBook)
+local period=JiuDou.gameplay.event.rules.current(startTime).period
+eventRaw=codec.encode_event({period=period,count=2,hero=1,points=3,stamp=tag})
+startTime=startTime+7*86400
+assert(history().xp[1]==30 and history().xp[4]==50)
+local rec2=play(4,2,120,0,{hero="H0N0"})
+local saved=heroStore.JT1HERO
+assert(saved:sub(1,2)=="21" and rec2.heroXP==10)
+assert(settlement.commit_event(rec2.runId,0).count==1 and saved==heroStore.JT1HERO)
+assert(history().xp[1]==30 and history().xp[2]==10 and history().xp[3]==20)
+eventRaw=codec.encode_event({period=period,count=3,hero=1,points=5,stamp=tag})
+assert(history().xp[1]==30)
+rejectEvent=true
+local nextRun=play(4,1,120,1,{hero="H0N0"})
+assert(not settlement.commit_event(nextRun.runId,0) and not archive.get_receipt(0).eventAccepted)
+rejectEvent=false
+assert(history().xp[2]==20)
+heroStore,eventRaw=nil,nil
+reset({[0]="A",[1]="B"},{A="3",B="3"})
+perPlayer={}
+prepare()
+settle(3,{roster={[0]="H0B0",[1]="H0E0"}})
+assert(codec.decode_hero(1,perPlayer[0])[3]==10 and codec.decode_hero(1,perPlayer[0])[4]==0)
+assert(codec.decode_hero(1,perPlayer[1])[4]==10 and codec.decode_hero(1,perPlayer[1])[3]==0)
+perPlayer=nil
+print("PASS mastery: 100 clears, replay, roster isolation, branch switch, cap, v1 recovery and independent event")
 -- 用真实菜单驱动普通、困难两组按钮并验证房主权限。
 local dialog = load_module("gameplay/runMode/dialog")
 local current, actor, clicked, chosen

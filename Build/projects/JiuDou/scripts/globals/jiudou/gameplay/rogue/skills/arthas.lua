@@ -10,8 +10,8 @@ local evolution = JiuDou.module("gameplay.evolution.main")
 local recovery = JiuDou.module("gameplay.combat.recovery")
 local effect = JiuDou.module("platform.effect")
 local animation_timing = JiuDou.module("gameplay.rogue.animation_timing")
+local cooldown = JiuDou.module("gameplay.skill.cooldown")
 
-local counter_ui = UIKit("jiudou_arthas_counter")
 
 local module = {}
 local lifecycle = JiuDou.core and JiuDou.core.lifecycle
@@ -21,7 +21,7 @@ local runtime_scope = nil
 local started = false
 local heroes = {}
 local hero_states = {}
-local ghoul_owners = {}
+local summon_owners = {}
 local active_tornadoes = {}
 local active_frost_bolts = {}
 local transient_effects = {}
@@ -31,7 +31,6 @@ local death_trigger = nil
 local update_timer = nil
 local elapsed_ticks = 0
 local now = 0
-local counter_frame_attempted = false
 
 local Q_RAWCODE, W_RAWCODE, E_RAWCODE, R_RAWCODE = "A0E1", "A0E2", "A0E3", "A0E4"
 local DISPLAY_RAWCODE, SACRIFICE_RAWCODE = "R0E3", "R0E4"
@@ -195,7 +194,7 @@ local function sorted_enemies(hero, x, y, radius)
     return result
 end
 
-local function update_ghoul_orders(hero, state)
+local function update_summon_orders(hero, state)
     if type(jass.IssueTargetOrder) ~= "function" or type(jass.GetUnitX) ~= "function"
         or type(jass.GetUnitY) ~= "function" then
         return
@@ -203,61 +202,36 @@ local function update_ghoul_orders(hero, state)
 
     local retarget_radius = 900
     local retarget_radius_squared = retarget_radius * retarget_radius
-    for ghoul, ghoul_state in pairs(state.ghouls) do
-        if is_alive(ghoul) and now >= (ghoul_state.nextTargetScanAt or 0) then
-            ghoul_state.nextTargetScanAt = now + 0.25
-            local ghoul_x, ghoul_y = jass.GetUnitX(ghoul), jass.GetUnitY(ghoul)
-            local target = ghoul_state.target
+    for summon, summon_state in pairs(state.summons) do
+        if is_alive(summon) and now >= summon_state.nextTargetScanAt then
+            summon_state.nextTargetScanAt = now + 0.25
+            local summon_x, summon_y = jass.GetUnitX(summon), jass.GetUnitY(summon)
+            local target = summon_state.target
             if target ~= nil and (not is_alive(target)
                 or not jass.IsUnitEnemy(target, jass.GetOwningPlayer(hero))
-                or distance_squared(ghoul_x, ghoul_y, jass.GetUnitX(target), jass.GetUnitY(target)) > retarget_radius_squared) then
+                or distance_squared(summon_x, summon_y, jass.GetUnitX(target), jass.GetUnitY(target)) > retarget_radius_squared) then
                 target = nil
-                ghoul_state.target = nil
+                summon_state.target = nil
             end
 
             if target == nil then
-                target = sorted_enemies(hero, ghoul_x, ghoul_y, retarget_radius)[1]
-                ghoul_state.target = target
+                target = sorted_enemies(hero, summon_x, summon_y, retarget_radius)[1]
+                summon_state.target = target
             end
 
             if target ~= nil then
-                if ghoul_state.orderTarget ~= target or ghoul_state.orderType ~= "attack" then
-                    jass.IssueTargetOrder(ghoul, "attack", target)
-                    ghoul_state.orderTarget = target
-                    ghoul_state.orderType = "attack"
+                if summon_state.orderTarget ~= target or summon_state.orderType ~= "attack" then
+                    jass.IssueTargetOrder(summon, "attack", target)
+                    summon_state.orderTarget = target
+                    summon_state.orderType = "attack"
                 end
-            elseif ghoul_state.orderTarget ~= hero or ghoul_state.orderType ~= "smart" then
+            elseif summon_state.orderTarget ~= hero or summon_state.orderType ~= "smart" then
                 -- 没有敌人时跟随阿尔萨斯；扫描发现敌人后再切换为明确的攻击目标。
-                jass.IssueTargetOrder(ghoul, "smart", hero)
-                ghoul_state.orderTarget = hero
-                ghoul_state.orderType = "smart"
+                jass.IssueTargetOrder(summon, "smart", hero)
+                summon_state.orderTarget = hero
+                summon_state.orderType = "smart"
             end
         end
-    end
-end
-
-local function local_player_owns(hero)
-    return type(jass.GetLocalPlayer) == "function" and type(jass.GetOwningPlayer) == "function"
-        and jass.GetOwningPlayer(hero) == jass.GetLocalPlayer()
-end
-
-local function ensure_counter_frame(hero)
-    if counter_frame_attempted or not local_player_owns(hero) then
-        return counter_frame_attempted and counter_ui or nil
-    end
-    counter_frame_attempted = true
-    return counter_ui
-end
-
-local function update_counter_frame(hero, stacks, max_stacks)
-    if not local_player_owns(hero) then return end
-    local widget = ensure_counter_frame(hero)
-    if widget == nil then return end
-    if stacks > 0 then
-        widget:set_text(string.format("|cff83e4e7%d/%d|r", stacks, max_stacks))
-        widget:show()
-    else
-        widget:hide()
     end
 end
 
@@ -272,7 +246,7 @@ local function state_for(hero)
             nextSummonAt = 0,
             nextSacrificeAt = 0,
             healedThisSummon = 0,
-            ghouls = {},
+            summons = {},
             stackEffect = nil,
             fullStackEffect = nil,
         }
@@ -304,7 +278,6 @@ local function update_stack_display(hero, stacks)
         state.stackEffect = nil
         state.fullStackEffect = nil
     end
-    update_counter_frame(hero, stacks, runtime.maxStacks)
 end
 
 local function select_bounces(hero, first_target, maximum_bounces, radius)
@@ -511,6 +484,15 @@ local function clear_tornado(index, scatter)
     end
 end
 
+local function tornado_radius(hero, runtime)
+    return math.max(0, math.floor(tonumber(runtime.area) or 0)) + evolution.area_bonus(hero, W_RAWCODE)
+        + skill_value(hero, W_RAWCODE, "storm_width")
+end
+
+function module.w_aim_radius(hero)
+    return tornado_radius(hero, config.get_skill_runtime("H0E0", W_RAWCODE))
+end
+
 local function spawn_tornado(hero, runtime, level, x, y, index, expiry_bolt_count)
     local duration = math.max(1, math.floor(tonumber(runtime.durationHundredths) or 0)) / 100
     local interval = math.max(1, math.floor(tonumber(runtime.tickIntervalHundredths) or 0)) / 100
@@ -520,9 +502,9 @@ local function spawn_tornado(hero, runtime, level, x, y, index, expiry_bolt_coun
         hero = hero,
         x = x,
         y = y,
-        radius = math.max(0, math.floor(tonumber(runtime.area) or 0)) + evolution.area_bonus(hero, W_RAWCODE) + skill_value(hero, W_RAWCODE, "storm_width"),
-        pursuit = index == 0 and evolution.branch(hero) == 2 and (evolution.ICE_ARROWS + skill_value(hero, W_RAWCODE, "bolt_count")),
-        chain = index == 0 and evolution.awakened(hero),
+        radius = tornado_radius(hero, runtime),
+        pursuit = index == 0 and evolution.branch(hero, "H0E0") == 2 and (evolution.ICE_ARROWS + skill_value(hero, W_RAWCODE, "bolt_count")),
+        chain = index == 0 and evolution.awakened(hero, "H0E0"),
         damageAmount = final_skill_damage_hundredth(
             hero,
             runtime.damageAttribute,
@@ -646,7 +628,7 @@ end
 
 local function apply_frostmourne_attack(hero, target)
     local level = ability_level(hero, E_ID)
-    if level <= 0 or not is_alive(target) or not jass.IsUnitEnemy(target, jass.GetOwningPlayer(hero)) then return end
+    if level <= 0 or target == nil or not jass.IsUnitEnemy(target, jass.GetOwningPlayer(hero)) then return end
     local runtime = config.get_skill_runtime("H0E0", E_RAWCODE)
     local state = state_for(hero)
     if state.stacks < runtime.maxStacks then
@@ -669,15 +651,7 @@ local function apply_frostmourne_attack(hero, target)
         visual_scale = radius / base_radius
     end
 
-    -- 在攻击事件发生时锁定目标列表；延时期间目标移动不会改变本次溅射的目标集合。
-    local splash_targets = {}
-    if radius > 0 then
-        for _, victim in ipairs(sorted_enemies(hero, jass.GetUnitX(target), jass.GetUnitY(target), radius)) do
-            if victim ~= target then
-                splash_targets[#splash_targets + 1] = victim
-            end
-        end
-    end
+    local strike_x, strike_y = jass.GetUnitX(target), jass.GetUnitY(target)
 
     local timing = animation_timing.get("H0E0", E_RAWCODE, "proc")
     local animation_index = timing and tonumber(timing.animationIndex) or 11
@@ -689,14 +663,20 @@ local function apply_frostmourne_attack(hero, target)
     clear_stacks(hero, state)
 
     local function settle_proc()
-        if is_alive(target) then
+        -- 以斩击落下时的位置选敌。主目标先死时，斩击仍在原命中点爆发。
+        local target_alive = is_alive(target)
+        local x, y = strike_x, strike_y
+        if target_alive then
+            x, y = jass.GetUnitX(target), jass.GetUnitY(target)
+        end
+        local splash_targets = radius > 0 and sorted_enemies(hero, x, y, radius) or {}
+        add_effect_at(FROSTMOURNE_HIT_MODEL, x, y, visual_scale)
+        if target_alive then
             damage(hero, target, amount, jass.DAMAGE_TYPE_MAGIC, "skill.A0E3")
-            add_effect_at(FROSTMOURNE_HIT_MODEL, jass.GetUnitX(target), jass.GetUnitY(target), visual_scale)
         end
 
         for _, victim in ipairs(splash_targets) do
-            if is_alive(victim) then
-                damage(hero, victim, amount, jass.DAMAGE_TYPE_MAGIC, "skill.A0E3")
+            if victim ~= target and damage(hero, victim, amount, jass.DAMAGE_TYPE_MAGIC, "skill.A0E3") then
                 add_effect_at(SOUL_IMPACT_MODEL, jass.GetUnitX(victim), jass.GetUnitY(victim), visual_scale)
             end
         end
@@ -717,8 +697,8 @@ end
 
 local function count_living_ghouls(state)
     local count = 0
-    for ghoul in pairs(state.ghouls) do
-        if is_alive(ghoul) then count = count + 1 end
+    for summon, summon_state in pairs(state.summons) do
+        if summon_state.canSacrifice and is_alive(summon) then count = count + 1 end
     end
     return count
 end
@@ -752,12 +732,18 @@ local function restore_summon_cooldown(hero, state)
     -- R is replaced by the sacrifice ability while ghouls live; reapply the
     -- remaining native cooldown when the summon ability returns to the slot.
     local remaining = math.max(0, state.nextSummonAt - now)
-    if remaining > 0 then
-        if type(jass.BlzStartUnitAbilityCooldown) == "function" then
-            jass.BlzStartUnitAbilityCooldown(hero, R_ID, remaining)
-        end
-    elseif type(jass.BlzEndUnitAbilityCooldown) == "function" then
+    if remaining > 0 and type(jass.BlzStartUnitAbilityCooldown) == "function" then
+        jass.BlzStartUnitAbilityCooldown(hero, R_ID, remaining)
+        return
+    end
+    if remaining == 0 and type(jass.BlzEndUnitAbilityCooldown) == "function" then
         jass.BlzEndUnitAbilityCooldown(hero, R_ID)
+        return
+    end
+    local api = JiuDou.runtime.japi
+    if api.EXGetUnitAbility and api.EXSetAbilityState then
+        local ability = api.EXGetUnitAbility(hero, R_ID)
+        if ability and ability ~= 0 then api.EXSetAbilityState(ability, 1, remaining) end
     end
 end
 
@@ -783,20 +769,51 @@ local function switch_to_summon(hero)
     return true
 end
 
-local function remove_ghoul(hero, ghoul, remove_unit)
+local function remove_summon(hero, summon, remove_unit)
     local state = hero_states[hero]
-    if state == nil or state.ghouls[ghoul] == nil then return end
-    state.ghouls[ghoul] = nil
-    damage_service.unregister_attack_source(ghoul)
-    ghoul_owners[ghoul] = nil
-    if remove_unit and type(jass.RemoveUnit) == "function" then jass.RemoveUnit(ghoul) end
+    if state == nil or state.summons[summon] == nil then return end
+    state.summons[summon] = nil
+    damage_service.unregister_attack_source(summon)
+    summon_owners[summon] = nil
+    if remove_unit and type(jass.RemoveUnit) == "function" then jass.RemoveUnit(summon) end
     if state.summonActive and count_living_ghouls(state) <= 0 then
         state.summonActive = false
         switch_to_summon(hero)
     end
 end
 
-local function summon_ghouls(hero, level, x, y)
+local function create_summons(hero, state, x, y, duration, group)
+    local player = jass.GetOwningPlayer(hero)
+    local rawcode = integer_to_rawcode(group.unitId)
+    local created = 0
+    for index = 1, group.count do
+        local angle = (index - 1) * 2 * math.pi / group.count
+        local spawn_x = x + math.cos(angle) * group.radius
+        local spawn_y = y + math.sin(angle) * group.radius
+        local summon = jass.CreateUnit(player, group.unitId, spawn_x, spawn_y, math.deg(angle))
+        if is_alive(summon) then
+            created = created + 1
+            if type(jass.SetUnitPosition) == "function" then jass.SetUnitPosition(summon, spawn_x, spawn_y) end
+            state.summons[summon] = {
+                canSacrifice = group.canSacrifice,
+                damageMultiplier = group.damageMultiplier,
+                attackInterval = group.attackInterval,
+                rawcode = rawcode,
+                duration = duration,
+                expiresAt = now + duration,
+                lastAttackAt = -math.huge,
+                nextTargetScanAt = 0,
+            }
+            summon_owners[summon] = hero
+            damage_service.register_attack_source(summon, hero)
+            if type(jass.UnitApplyTimedLife) == "function" then jass.UnitApplyTimedLife(summon, TIMED_LIFE_ID, duration) end
+            if type(jass.IssueTargetOrder) == "function" then jass.IssueTargetOrder(summon, "smart", hero) end
+        end
+    end
+    return created
+end
+
+local function summon_army(hero, level, x, y)
     local runtime = config.get_skill_runtime("H0E0", R_RAWCODE)
     local state = state_for(hero)
     if now < state.nextSummonAt then
@@ -806,45 +823,45 @@ local function summon_ghouls(hero, level, x, y)
     end
     local count = (runtime.summonCount[level] or runtime.summonCount[#runtime.summonCount])
         + skill_value(hero, R_RAWCODE, "summon_count_add")
+    local frost_wyrm_count = skill_value(hero, R_RAWCODE, "frost_wyrm_count_add")
     local duration = runtime.summonDuration[level] or runtime.summonDuration[#runtime.summonDuration]
     local unit_id = rawcode_to_integer(runtime.summonRawcode)
-    if unit_id == nil or type(jass.CreateUnit) ~= "function" then
+    local frost_wyrm_id = rawcode_to_integer(runtime.frostWyrmRawcode)
+    if unit_id == nil or (frost_wyrm_count > 0 and frost_wyrm_id == nil) or type(jass.CreateUnit) ~= "function" then
         rollback_summon_attempt(hero, state, level, runtime)
-        show_hero_message(hero, "亡灵大军召唤失败：食尸鬼单位配置缺失。")
+        show_hero_message(hero, "亡灵大军召唤失败：召唤单位配置缺失。")
         return
     end
     state.summonLevel = level
-    state.summonActive = true
-    state.healedThisSummon = 0
-    local player = jass.GetOwningPlayer(hero)
-    local created_count = 0
-    for index = 1, count do
-        local angle = (index - 1) * 6.283185307179586 / math.max(1, count)
-        local spawn_x = x + math.cos(angle) * 96
-        local spawn_y = y + math.sin(angle) * 96
-        local ghoul = jass.CreateUnit(player, unit_id, spawn_x, spawn_y, angle * 57.29577951308232)
-        if ghoul ~= nil then
-            created_count = created_count + 1
-            if type(jass.SetUnitPosition) == "function" then jass.SetUnitPosition(ghoul, spawn_x, spawn_y) end
-            state.ghouls[ghoul] = {
-                lastAttackAt = now - runtime.summonAttackIntervalHundredth / 100,
-                nextTargetScanAt = 0,
-            }
-            ghoul_owners[ghoul] = hero
-            damage_service.register_attack_source(ghoul, hero)
-            if type(jass.UnitApplyTimedLife) == "function" then jass.UnitApplyTimedLife(ghoul, TIMED_LIFE_ID, duration) end
-            if type(jass.IssueTargetOrder) == "function" then jass.IssueTargetOrder(ghoul, "smart", hero) end
-        end
-    end
+    local created_count = create_summons(hero, state, x, y, duration, {
+        count = count,
+        radius = 96,
+        unitId = unit_id,
+        canSacrifice = true,
+        damageMultiplier = runtime.summonDamageMultiplierHundredth,
+        attackInterval = runtime.summonAttackIntervalHundredth / 100,
+    })
     if created_count <= 0 then
-        state.summonActive = false
-        state.healedThisSummon = 0
-        switch_to_summon(hero)
         rollback_summon_attempt(hero, state, level, runtime)
         show_hero_message(hero, "食尸鬼没有找到可用位置，请换一个地点再召唤。")
         return
     end
-    state.nextSummonAt = now + (runtime.summonCooldown[level] or runtime.summonCooldown[#runtime.summonCooldown])
+    state.summonActive = true
+    state.healedThisSummon = 0
+    state.nextSummonAt = now + cooldown.seconds(hero, runtime.summonCooldown[level] or runtime.summonCooldown[#runtime.summonCooldown])
+    if frost_wyrm_count > 0 then
+        local created_wyrms = create_summons(hero, state, x, y, duration, {
+            count = frost_wyrm_count,
+            radius = frost_wyrm_count == 1 and 0 or 160,
+            unitId = frost_wyrm_id,
+            canSacrifice = false,
+            damageMultiplier = runtime.frostWyrmDamageMultiplierHundredth,
+            attackInterval = runtime.frostWyrmAttackIntervalHundredth / 100,
+        })
+        if created_wyrms < frost_wyrm_count then
+            show_hero_message(hero, string.format("亡灵大军已召唤：%d/%d 只冰霜巨龙找到位置。", created_wyrms, frost_wyrm_count))
+        end
+    end
     add_effect_at(SUMMON_MODEL, x, y)
     switch_to_sacrifice(hero, state)
     if created_count < count then
@@ -869,8 +886,8 @@ local function sacrifice_nearest_ghoul(hero)
     local hero_x, hero_y = jass.GetUnitX(hero), jass.GetUnitY(hero)
     local nearest = nil
     local nearest_distance = nil
-    for ghoul in pairs(state.ghouls) do
-        if is_alive(ghoul) then
+    for ghoul, summon_state in pairs(state.summons) do
+        if summon_state.canSacrifice and is_alive(ghoul) then
             local distance = distance_squared(hero_x, hero_y, jass.GetUnitX(ghoul), jass.GetUnitY(ghoul))
             if nearest == nil or distance < nearest_distance
                 or (distance == nearest_distance and type(jass.GetHandleId) == "function"
@@ -886,8 +903,8 @@ local function sacrifice_nearest_ghoul(hero)
         return
     end
 
-    state.nextSacrificeAt = now + config.get_skill_runtime("H0E0", R_RAWCODE).sacrificeCooldown
     local runtime = config.get_skill_runtime("H0E0", R_RAWCODE)
+    state.nextSacrificeAt = now + cooldown.seconds(hero, runtime.sacrificeCooldown)
     local bonus = skill_value(hero, R_RAWCODE, "sacrifice_heal_multiplier_tenth_add")
     local heal = recovery.calculate_fixed(hero, runtime.sacrificeHealMultiplierTenth + bonus, 0)
     local maximum = type(jass.GetUnitState) == "function" and jass.GetUnitState(hero, jass.UNIT_STATE_MAX_LIFE) or 0
@@ -897,45 +914,54 @@ local function sacrifice_nearest_ghoul(hero)
 
     local ghoul_x, ghoul_y = jass.GetUnitX(nearest), jass.GetUnitY(nearest)
     add_effect_at(SACRIFICE_MODEL, ghoul_x, ghoul_y)
-    remove_ghoul(hero, nearest, true)
+    remove_summon(hero, nearest, true)
     recovery.apply_fixed(hero, heal, "skill.R0E4")
     local after = type(jass.GetUnitState) == "function" and jass.GetUnitState(hero, jass.UNIT_STATE_LIFE) or before
     state.healedThisSummon = state.healedThisSummon + math.max(0, math.floor(after - before))
     add_effect_at(HEAL_MODEL, hero_x, hero_y)
 end
 
-local function on_ghoul_attack(ghoul, target)
-    local hero = ghoul_owners[ghoul]
-    if hero == nil or not is_alive(hero) or not is_alive(target)
-        or not jass.IsUnitEnemy(target, jass.GetOwningPlayer(hero)) then return end
-    local state = state_for(hero)
-    local ghoul_state = state.ghouls[ghoul]
-    if ghoul_state == nil then return end
+local function summon_damage(hero, summon_state)
     local runtime = config.get_skill_runtime("H0E0", R_RAWCODE)
-    local interval = runtime.summonAttackIntervalHundredth / 100
-    if now < ghoul_state.lastAttackAt + interval then return end
-    ghoul_state.lastAttackAt = now
-    local amount = final_skill_damage_hundredth(
-        hero,
-        runtime.summonDamageAttribute,
-        runtime.summonDamageMultiplierHundredth
-    )
-    damage(hero, target, amount, jass.DAMAGE_TYPE_NORMAL, "skill.A0E4")
+    local attribute = summon_state.canSacrifice and runtime.summonDamageAttribute
+        or (runtime.frostWyrmDamageAttribute or "primary")
+    return final_skill_damage_hundredth(hero, attribute, summon_state.damageMultiplier)
+end
+
+function module.summon_view(unit)
+    local hero = summon_owners[unit]
+    local state = hero and hero_states[hero].summons[unit]
+    if not state or not state.expiresAt or not is_alive(unit) then return end
+    return {
+        rawcode = state.rawcode,
+        damage = is_alive(hero) and summon_damage(hero, state) or 0,
+        duration = state.duration,
+        remaining = math.max(0, state.expiresAt - now),
+        triggerInterval = state.attackInterval,
+    }
+end
+
+local function on_summon_attack(hero, summon, target)
+    if not is_alive(hero) or not is_alive(target)
+        or not jass.IsUnitEnemy(target, jass.GetOwningPlayer(hero)) then return end
+    local summon_state = hero_states[hero].summons[summon]
+    if summon_state == nil or now < summon_state.lastAttackAt + summon_state.attackInterval then return end
+    summon_state.lastAttackAt = now
+    damage(hero, target, summon_damage(hero, summon_state), jass.DAMAGE_TYPE_NORMAL, "skill.A0E4")
 end
 
 local function on_attack(attacker, target)
-    local ghoul_owner = ghoul_owners[attacker]
-    if ghoul_owner ~= nil then
-        on_ghoul_attack(attacker, target)
+    local summon_owner = summon_owners[attacker]
+    if summon_owner ~= nil then
+        on_summon_attack(summon_owner, attacker, target)
         return
     end
-    local hero_rawcode = heroes[attacker]
-    if hero_rawcode == "H0E0" then apply_frostmourne_attack(attacker, target) end
+    if heroes[attacker] and ability_level(attacker, E_ID) > 0 then apply_frostmourne_attack(attacker, target) end
 end
 
 local function on_death(dying)
-    local hero = ghoul_owners[dying]
-    if hero ~= nil then remove_ghoul(hero, dying, false) end
+    local hero = summon_owners[dying]
+    if hero ~= nil then remove_summon(hero, dying, false) end
 end
 
 local function update_states()
@@ -943,7 +969,7 @@ local function update_states()
     now = elapsed_ticks * TICK_SECONDS
     for hero, state in pairs(hero_states) do
         if state.stacks > 0 and now >= state.stackExpiresAt then clear_stacks(hero, state) end
-        update_ghoul_orders(hero, state)
+        update_summon_orders(hero, state)
         if state.summonActive and count_living_ghouls(state) <= 0 then
             state.summonActive = false
             switch_to_summon(hero)
@@ -969,6 +995,7 @@ local function register_events()
         local hero = jass.GetTriggerUnit()
         if not heroes[hero] then return end
         local ability_id = jass.GetSpellAbilityId()
+        if ability_level(hero, ability_id) <= 0 then return end
         if ability_id == Q_ID then
             cast_q(hero, ability_level(hero, Q_ID))
         elseif ability_id == W_ID then
@@ -981,7 +1008,7 @@ local function register_events()
                 local level = ability_level(hero, R_ID)
                 local x = type(jass.GetSpellTargetX) == "function" and jass.GetSpellTargetX() or jass.GetUnitX(hero)
                 local y = type(jass.GetSpellTargetY) == "function" and jass.GetSpellTargetY() or jass.GetUnitY(hero)
-                summon_ghouls(hero, level, x, y)
+                summon_army(hero, level, x, y)
             end
         elseif ability_id == SACRIFICE_ID then
             sacrifice_nearest_ghoul(hero)
@@ -992,30 +1019,56 @@ local function register_events()
         on_attack(report.source, report.target)
     end)
     if runtime_scope then runtime_scope:own(function() bus.off(hit) end) end
+    local switched = bus.on("skill.copy_switched", function(change)
+        local hero, code = change.hero, change.from
+        local state = hero_states[hero]
+        if code == E_RAWCODE and state then
+            clear_stacks(hero, state)
+        elseif code == W_RAWCODE then
+            for index = #active_tornadoes, 1, -1 do
+                if active_tornadoes[index].hero == hero then clear_tornado(index, false) end
+            end
+            for index = #active_frost_bolts, 1, -1 do
+                if active_frost_bolts[index].hero == hero then clear_frost_bolt(index) end
+            end
+        elseif code == R_RAWCODE and state then
+            state.summonActive = false
+            local summons = {}
+            for unit in pairs(state.summons) do summons[#summons + 1] = unit end
+            table.sort(summons, function(a, b) return handle_id(a) < handle_id(b) end)
+            for _, summon in ipairs(summons) do remove_summon(hero, summon, true) end
+        end
+    end)
+    local upgraded = bus.on("skill.copy_upgraded", function(change)
+        local state = hero_states[change.hero]
+        if change.code == R_RAWCODE and state and state.summonActive then state.summonLevel = change.rank end
+    end)
+    if runtime_scope then runtime_scope:own(function() bus.off(switched) bus.off(upgraded) end) end
     jass.TriggerAddAction(death_trigger, function()
         local dying = type(jass.GetDyingUnit) == "function" and jass.GetDyingUnit() or jass.GetTriggerUnit()
         if dying ~= nil then on_death(dying) end
     end)
 end
 
-function module.start(hero_results)
+function module.start(hero_results, borrowing)
     if started then return false end
     runtime_scope = lifecycle and lifecycle.acquire("rogue.skills.arthas", function()
         clear_w_effects()
         clear_transient_effects()
         for timer in pairs(orb_timers) do finish_orb(timer) end
         local summons = {}
-        for ghoul in pairs(ghoul_owners) do summons[#summons + 1] = ghoul end
+        for summon in pairs(summon_owners) do summons[#summons + 1] = summon end
         table.sort(summons, function(a, b) return handle_id(a) < handle_id(b) end)
-        for _, ghoul in ipairs(summons) do
-            damage_service.unregister_attack_source(ghoul)
-            jass.RemoveUnit(ghoul)
+        for _, summon in ipairs(summons) do
+            summon_owners[summon] = nil
+            damage_service.unregister_attack_source(summon)
+            jass.RemoveUnit(summon)
         end
         for hero, state in pairs(hero_states) do
             if state.stacks > 0 then clear_stacks(hero, state) end
         end
         active_tornadoes, active_frost_bolts = {}, {}
-        heroes, hero_states, ghoul_owners = {}, {}, {}
+        heroes, hero_states, summon_owners = {}, {}, {}
         elapsed_ticks, now = 0, 0
         started, spell_trigger, death_trigger, update_timer = false, nil, nil, nil
     end) or nil
@@ -1025,10 +1078,9 @@ function module.start(hero_results)
     DISPLAY_ID, SACRIFICE_ID = rawcode_to_integer(DISPLAY_RAWCODE), rawcode_to_integer(SACRIFICE_RAWCODE)
     TIMED_LIFE_ID = rawcode_to_integer(TIMED_LIFE_RAWCODE)
     for _, result in ipairs(hero_results or {}) do
-        if result.unit ~= nil and result.hero and result.hero.rawcode == "H0E0" then
-            heroes[result.unit] = "H0E0"
-            state_for(result.unit)
-            ensure_counter_frame(result.unit)
+        if result.unit ~= nil and result.hero and (borrowing or result.hero.rawcode == "H0E0") then
+            heroes[result.unit] = true
+            if result.hero.rawcode == "H0E0" then state_for(result.unit) end
         end
     end
     register_events()
@@ -1049,6 +1101,13 @@ function module.remaining_cooldown(hero, ability)
     if ability == R_ID then return math.max(0, state.nextSummonAt - now) end
     if ability == SACRIFICE_ID then return math.max(0, state.nextSacrificeAt - now) end
     return 0
+end
+
+function module.stack_view(hero)
+    local state = hero_states[hero]
+    if state and state.stacks > 0 and state.stackExpiresAt > now then
+        return state.stacks, config.get_skill_runtime("H0E0", E_RAWCODE).maxStacks, state.stackExpiresAt - now
+    end
 end
 
 function module.get_state(hero)

@@ -6,11 +6,11 @@ local main = JiuDou.module("gameplay.seal.main")
 local rules = JiuDou.module("gameplay.seal.rules")
 local kit = "jiudou_combat:seal_"
 local idle, on = "UI\\JiuDou\\row.blp", "UI\\JiuDou\\row-on.blp"
-local chip, active = "UI\\JiuDou\\chip.blp", "UI\\JiuDou\\active.blp"
+local chip = "UI\\JiuDou\\chip.blp"
 local gold, cyan, dim = "|cfff6d48b", "|cff83e4e7", "|cffb3c8c1"
 local good, warn, gray = "|cff99e5b1", "|cffffad72", "|cff85918e"
 local quality = {"|cff99e5b1","|cff72beff","|cffd79bff","|cffffb45a","|cffff7777"}
-local phases = {main="主线 · 仅查看",prepare="挑战准备",switch="双王换场",manage="通关整备"}
+local phases = {main="主线 · 仅查看",prepare="挑战准备",fight="加赛 · 仅查看",switch="双王换场",manage="通关整备"}
 local titles = {"战印配装","战印预告","偏好与定向","战印战果","巡界活动","双王加赛"}
 local base = {"首领直伤","生命上限","清怪直伤"}
 local pairsText = {"普攻 +3%", "技能 +3%", "生命 +3%"}
@@ -158,7 +158,7 @@ local function comparison(ui,stats,nextStats)
     local function delta(y,label,a,b,over)
         local color = b>a and good or b<a and warn or dim
         ui.text(0.015,y,0.046,label,dim)
-        ui.text(0.062,y,0.089,pct(a).." → "..pct(b),color,9)
+        ui.text(0.062,y,0.089,ui.v.s and (pct(a).." → "..pct(b)) or "—  →  —",color,9)
         if over and over>0 then ui.text(0.150,y,0.042,pct(over),gray,8,TEXT_ALIGN_RIGHT) end
     end
     ui.text(0.015,0.067,0.180,"当前 → 试穿           灰字为溢出",gold,9)
@@ -174,8 +174,8 @@ local function comparison(ui,stats,nextStats)
     delta(0.187,"生命",stats.life,nextStats.life,math.max(0,nextStats.c[1]-100))
     delta(0.206,"治疗",stats.heal,nextStats.heal,math.max(0,nextStats.c[2]-500))
     delta(0.225,"回蓝",stats.mana,nextStats.mana,math.max(0,nextStats.c[3]-500))
-    ui.text(0.015,0.248,0.180,"当前  "..set_text(stats),dim,8)
-    ui.text(0.015,0.268,0.180,"试穿  "..set_text(nextStats),cyan,8)
+    ui.text(0.015,0.248,0.180,"当前  "..(ui.v.s and set_text(stats) or "—"),dim,8)
+    ui.text(0.015,0.268,0.180,"试穿  "..(ui.v.s and set_text(nextStats) or "—"),cyan,8)
 end
 
 local function upgrade(ui,s,slot,level)
@@ -196,7 +196,8 @@ local function equipment(ui,s,stats,item)
     for i=1,3 do
         local worn = rules.find(s,preset[i])
         local desc = worn and (item_name(worn).." +"..pct(stats.main[i])) or (preset[i]==0 and "空位 · 自动补齐" or "已卸空")
-        ui.button(0.202,0.092+(i-1)*0.026,0.197,status(s,i).."   "..desc,function()
+        local caption=ui.v.s and (status(s,i).."   "..desc) or (rules.parts[i].."印   —   "..base[i])
+        ui.button(0.202,0.092+(i-1)*0.026,0.197,caption,function()
             ui.slot=i
             select_item(ui,worn)
         end,i==slot)
@@ -207,7 +208,7 @@ local function equipment(ui,s,stats,item)
         if cost and cost<=s.sand then target=l end
     end
     local price = level<10 and rules.cost(s,slot,level+1)
-    ui.button(0.202,0.172,0.096,price and ("强化"..rules.parts[slot].." · "..price.."砂") or "已满级",
+    ui.button(0.202,0.172,0.096,not ui.v.s and "强化" or price and ("强化"..rules.parts[slot].." · "..price.."砂") or "已满级",
         can and price and upgrade(ui,s,slot,level+1))
     ui.button(0.302,0.172,0.097,target>level and ("连升至 +"..target) or "连续强化",
         can and target>level and upgrade(ui,s,slot,target))
@@ -229,7 +230,7 @@ local function equipment(ui,s,stats,item)
         ui.text(0.202,0.263,0.197,line(item,"a").."    "..line(item,"b"),nil,8)
         ui.text(0.202,0.280,0.197,line(item,"c"),nil,8)
     else
-        ui.text(0.202,0.238,0.197,"点击仓库战印，试穿并比较属性",dim)
+        ui.text(0.202,0.238,0.197,rules.parts[slot].."印  ·  主属性  "..base[slot],cyan)
         ui.text(0.202,0.260,0.197,"同套两件激活，三件可切换变体",dim)
     end
 end
@@ -265,6 +266,7 @@ local function inventory(ui,s,item)
     ui.sheet=math.min(ui.sheet,pages)
     for i=1,9 do
         local entry = result[(ui.sheet-1)*9+i]
+        local left,top=x+((i-1)%3)*0.081,0.093+math.floor((i-1)/3)*0.038
         if entry then
             local name = tint(quality[entry.q],template(entry.t))
             local refs = rules.refs(s,entry.id)
@@ -273,11 +275,12 @@ local function inventory(ui,s,item)
             local short=tostring(entry.id)
             if #short>6 then short="…"..short:sub(-5) end
             local tag = (position>36 and "收" or "#") .. short .. (entry.lock and " 锁" or "") .. (#refs>0 and " 用" or "")
-            ui.button(x+((i-1)%3)*0.081,0.093+math.floor((i-1)/3)*0.038,0.078,
+            ui.button(left,top,0.078,
                 name.."|n"..tag,function() select_item(ui,entry) end,entry.id==ui.selected,0.035,9)
+        else
+            ui.button(left,top,0.078,"",nil,false,0.035,9)
         end
     end
-    if #result==0 then ui.text(x,0.132,w,#s.bag==0 and "击败铸印尊者获得两枚战印" or "暂无符合条件的战印",dim,9,TEXT_ALIGN_CENTER) end
     pager(ui,x,0.209,w,ui.sheet,pages,function(n) ui.sheet=n end)
     local clear, manage = can_clear(ui.v), can_manage(ui.v)
     local batch
@@ -308,6 +311,10 @@ local function inventory(ui,s,item)
         else
             ui.text(x,0.237,w,item.lock and "已锁定，解锁后可分解" or "无引用 · 可分解为 "..rules.salvage[item.q].." 砂",dim,9,TEXT_ALIGN_CENTER)
         end
+    else
+        local hint=#s.bag==0 and "通关后击败铸印尊者，参战达标可获两枚战印"
+            or #result==0 and "暂无符合条件的战印" or "点击仓库战印，试穿并比较属性"
+        ui.text(x,0.237,w,hint,dim,9,TEXT_ALIGN_CENTER)
     end
     ui.button(x,0.264,0.065,"下局佩戴",equip,equip~=nil)
     ui.button(x+0.068,0.264,0.049,item and item.lock and "解锁" or "锁定",lock)
@@ -346,10 +353,10 @@ local function preview(ui,s)
     ui.text(0.025,0.219,0.310,"距保底   紫 "..(4-s.pity[1]).." 次    橙 "..(stage>=6 and (5-s.pity[2]).." 次" or "冻结")
         .."    红 "..(stage>=11 and (12-s.pity[3]).." 次" or "冻结"),dim)
     if s.wins==0 then
-        local choose = ui.v.phase=="prepare" and ui.v.sealEligible and not ui.v.locked and not ui.v.skip or can_manage(ui.v)
+        local choose = ui.v.s and ui.v.phase=="prepare" and ui.v.sealEligible and not ui.v.locked and not ui.v.skip or can_manage(ui.v)
         ui.text(0.025,0.256,0.075,"首组套系",gold)
         for i=1,3 do
-            ui.button(0.099+(i-1)*0.075,0.253,0.070,rules.sets[i],choose and command(ui,"prefer",i),i==rules.set(first))
+            ui.button(0.099+(i-1)*0.075,0.253,0.070,rules.sets[i],choose and command(ui,"prefer",i),ui.v.s and i==rules.set(first))
         end
     else
         ui.button(0.025,0.251,0.131,"查看掉落偏好",function() ui.page=3 end)
@@ -380,19 +387,19 @@ local function preferences(ui,s)
         local part, set=rules.part(t),rules.set(t)
         local count=s.counts[t]
         ui.button(0.025+0.100*(part-1),0.105+0.052*(set-1),0.096,
-            template(t).."|n"..rules.parts[part].."  "..rules.star(count).."星  "..count.."/6",
+            template(t).."|n"..rules.parts[part].."  "..(ui.v.s and (rules.star(count).."星  "..count.."/6") or "—"),
             manage and s.wins>=27 and command(ui,"target",t),s.wins>=27 and t==s.target,0.047)
     end
     ui.text(0.025,0.266,0.304,"分解保留星级。全三星后点左侧模板定向首件。",dim)
     ui.text(0.349,0.074,0.287,"下组套系",gold,11)
     for i=0,3 do
         ui.button(0.349+i*0.071,0.103,0.067,rules.sets[i] or "轮转",
-            manage and s.wins<27 and command(ui,"prefer",i),s.prefer==i)
+            manage and s.wins<27 and command(ui,"prefer",i),ui.v.s and s.prefer==i)
     end
-    ui.text(0.349,0.131,0.291,"每轮九枚，已开始的三件组不变。|n已完成 "..math.min(s.wins,27).." / 27 次，满星后首件可定向。",dim,9,nil,0.041)
-    ui.text(0.349,0.181,0.291,"下次首件 · "..template(s.target).."    战法定向",gold,10)
+    ui.text(0.349,0.131,0.291,"每轮九枚，已开始的三件组不变。|n已完成 "..(ui.v.s and math.min(s.wins,27) or "—").." / 27 次，满星后首件可定向。",dim,9,nil,0.041)
+    ui.text(0.349,0.181,0.291,"下次首件 · "..(ui.v.s and template(s.target) or "—").."    战法定向",gold,10)
     for i,name in ipairs({"取消","强袭","术法","驭灵"}) do
-        ui.button(0.349+(i-1)*0.071,0.209,0.067,name,manage and s.wins>=27 and command(ui,"focus",i-1),s.focus==i-1)
+        ui.button(0.349+(i-1)*0.071,0.209,0.067,name,manage and s.wins>=27 and command(ui,"focus",i-1),ui.v.s and s.focus==i-1)
     end
     ui.text(0.349,0.241,0.290,"预选不扣砂。成功领取首件时消耗 40 印砂。|n档位仍为随机，失败保留设置。",dim,9,nil,0.042)
 end
@@ -448,16 +455,9 @@ end
 
 local themeColors = {"|cff8fbfff","|cff76e4ff","|cffff954f","|cffffd35d","|cffb3a0ff",
     "|cff84f198","|cffffc26d","|cffcd84f7","|cffff768e"}
-local function event_gain(e)
-    if not e.awarded then return "" end
-    if e.bookPending then return "   图鉴待补记" end
-    if e.pointGain==0 and e.points==5 then return "   图鉴已满" end
-    return "   图鉴 +"..(e.pointGain or 0)
-end
 local function event_summary(e)
     local summary=(e.reason or "未参战").."    "..(e.status or "")
     if e.awarded then
-        if not e.bookPending then summary=summary..event_gain(e) end
         if e.unlock then summary=summary.."    新获 "..e.unlock end
     end
     return summary
@@ -469,7 +469,7 @@ local function festival(ui)
     local period=e.enabled and ("第 "..e.period.." 期") or "未开放"
     ui.text(0.024,0.071,0.302,"巡界星君  ·  "..(e.enabled and e.name.."    " or "")..period,color,12)
     ui.text(0.024,0.098,0.304,"北京时间周一 00:00 换期，以开局时间为准。",dim)
-    ui.text(0.024,0.124,0.302,"本期讨伐  "..(e.count or "—").."/9     本局英雄图鉴  "..(e.points or "—").."/5",gold,10)
+    ui.text(0.024,0.124,0.302,"本期讨伐  "..(e.count or "—").."/9",gold,10)
     local names={e.title,e.badge,e.aura}
     local slots={"头顶称号","头像徽记","星环特效"}
     for i,threshold in ipairs({3,6,9}) do
@@ -482,9 +482,9 @@ local function festival(ui)
         ui.text(0.139,y,0.089,names[i] or "—",unlocked and color or gray,10)
         ui.text(0.230,y,0.102,note,unlocked and good or dim)
     end
-    ui.text(0.024,0.236,0.304,"外观限当期，换期保留图鉴星点。",gray)
+    ui.text(0.024,0.236,0.304,"外观限当期，换期重置讨伐次数。",gray)
     ui.text(0.346,0.071,0.295,"右侧蓝坛  ·  限时 75 秒",gold,11)
-    ui.text(0.346,0.099,0.295,"主线 9/9 合格通关后可参战。|n连续两次进入蓝圈，星君停攻 4 秒，|n所受伤害提高 25%。破阵、造成 1% 伤害|n或有效治疗队友 10% 均算个人贡献。|n击败后按人结算，每局限一次。|n图鉴额外 +1，满级不转给其他英雄。",dim,9,nil,0.106)
+    ui.text(0.346,0.099,0.295,"主线 9/9 合格通关后可参战。|n连续两次进入蓝圈，星君停攻 4 秒，|n所受伤害提高 25%。破阵、造成 1% 伤害|n或有效治疗队友 10% 均算个人贡献。|n击败后按人结算，每局限一次。|n本期讨伐达到 3、6、9 次解锁外观。",dim,9,nil,0.106)
     local tickets=e.tickets~=nil and (e.tickets.." 张") or "未读回"
     local monthly=e.monthly==nil and "未读回" or e.monthly and "有效 · 免费刷新 +1" or "未生效"
     ui.text(0.346,0.212,0.295,"英雄刷新券  "..tickets,cyan)
@@ -515,10 +515,9 @@ local function challenge(ui)
         reward="个人奖励已提交"
     elseif e.status=="未确认" then
         reward="活动回执待核实"
-    elseif e.enabled and e.points and e.count and (v.phase=="main" or event and (prepare or switch and v.kind=="event")) then
-        local stars=e.points>=5 and "图鉴已满" or "图鉴 +1"
+    elseif e.enabled and e.count and (v.phase=="main" or event and (prepare or switch and v.kind=="event")) then
         local progress=e.count>=9 and "本期已满" or "本期讨伐 +1"
-        reward=stars.."，"..progress
+        reward=progress
     end
     ui.text(0.348,0.121,0.291,"连躲两次破阵。"..reward.."。",dim)
     local sealNote=v.skip and "已跳过战印" or prepare and reason or v.reason or "未参战"
@@ -538,8 +537,7 @@ local function challenge(ui)
         local a,b=rules.preview(s)
         ui.text(0.023,0.173,0.305,"预计  "..template(a).."   "..template(b),dim)
     end
-    ui.text(0.348,0.173,0.291,"本期  "..(e.count or "—").."/9     图鉴  "..(e.points or "—").."/5"
-        ..event_gain(e),dim)
+    ui.text(0.348,0.173,0.291,"本期  "..(e.count or "—").."/9",dim)
     if prepare then
         for i,kind in ipairs({"seal","event"}) do
             local x=i==1 and 0.023 or 0.348
@@ -582,27 +580,34 @@ local function render(ui)
     local s=v.s or ui.empty
     ui.n,ui.k=0,0
     local clock=v.phase=="main" and "" or ("   "..math.ceil(v.seconds or 0).." 秒")
-    ui.text(0.015,0.009,0.200,(ui.page==5 and "活动   " or ui.page==6 and "加赛   " or "战印   ")..(phases[v.phase] or "")..clock,gold,11)
-    local store = v.s and ("印砂 "..s.sand.."   仓库 "..math.min(#s.bag,36).."/36   收件 "..math.max(0,#s.bag-36).."/2") or "未读到个人战印档"
-    ui.text(0.214,0.009,0.226,store,cyan)
-    ui.text(0.438,0.009,0.145,"战印 "..(v.status or ""),dim,9,TEXT_ALIGN_RIGHT)
+    local activity=ui.page>=5
+    local first,last=activity and 5 or 1,activity and 6 or 4
+    local width=0.636/(last-first+1)
+    ui.text(0.015,0.009,0.198,(activity and "活动   " or "战印   ")..(phases[v.phase] or "")..clock,gold,11)
+    if activity then
+        local e=v.event
+        local theme=e.enabled and (e.name.." · 第 "..e.period.." 期") or "巡界未开放"
+        ui.text(0.214,0.009,0.214,theme,themeColors[e.theme] or cyan)
+        ui.text(0.435,0.009,0.148,"本期讨伐  "..(e.count or "—").."/9",dim,9,TEXT_ALIGN_RIGHT)
+    else
+        local store = v.s and ("印砂 "..s.sand.."   仓库 "..math.min(#s.bag,36).."/36   收件 "..math.max(0,#s.bag-36).."/2") or "未读取档案 · 仅供浏览"
+        ui.text(0.214,0.009,0.222,store,cyan)
+        if v.s then ui.text(0.438,0.009,0.145,"战印 "..(v.status or ""),dim,9,TEXT_ALIGN_RIGHT) end
+    end
     ui.button(0.593,0.007,0.055,"关闭",ui.close)
-    for i,name in ipairs(titles) do
-        ui.button(0.015+(i-1)*0.106,0.035,0.102,name,function()
+    for i=first,last do
+        ui.button(0.015+(i-first)*width,0.035,width-0.004,titles[i],function()
             ui.page,ui.confirm,ui.refs=i,nil,nil
         end,ui.page==i and not ui.confirm and not ui.refs)
     end
-    ui.toggle:texture(ui.page<=4 and active or chip)
-    ui.festival:texture(ui.page>=5 and active or chip)
+    ui.lightSeal(not activity)
+    ui.lightEvent(activity)
     if ui.confirm then confirm_page(ui)
     elseif ui.refs then references(ui)
     elseif ui.page==5 then festival(ui)
     elseif ui.page==6 then challenge(ui)
     elseif ui.page==2 then preview(ui,s)
     elseif ui.page==4 then results(ui,s)
-    elseif not v.s then
-        ui.text(0.020,0.130,0.620,"战印档案不可用，本局不会修改个人战印。",warn,11,TEXT_ALIGN_CENTER)
-        ui.text(0.020,0.167,0.620,"可在「战印预告」查看当前关卡的规则和奖励。",dim,10,TEXT_ALIGN_CENTER)
     elseif ui.page==3 then preferences(ui,s)
     else loadout(ui,s) end
 
@@ -626,7 +631,7 @@ local function render(ui)
     elseif v.phase=="manage" then
         if v.done then note="已结束整备，等待其他玩家"
         elseif v.eligible and not ui.confirm then ui.button(0.520,0.303,0.128,"结束整备",command(ui,"done")) end
-        note=note or (ui.page==4 and event_summary(v.event) or "请在下局核对存档。已获奖励自动提交，无需手动领取。")
+        note=note or "请在下局核对存档。已获奖励自动提交，无需手动领取。"
     end
     if not note or note=="" then
         note=ui.page>=5 and "通关后可参加挑战，活动外观不增加战力。"
@@ -638,14 +643,8 @@ local function render(ui)
     ui.usedLabels,ui.usedButtons=ui.n,ui.k
 end
 
-local function cover_tracker(covered)
-    local panel=api.domain and api.domain.panel
-    if panel and panel.cover_tracker then panel.cover_tracker(covered) end
-end
-
 local function show(ui,page)
-    ui.combat:open_drawer(ui,ui.close)
-    cover_tracker(true)
+    ui.combat:open_drawer(ui,ui.close,true)
     ui.page,ui.open,ui.confirm,ui.refs,ui.hint=page or 1,true,nil,nil,nil
     ui.body:show(true)
 end
@@ -654,13 +653,10 @@ local function refresh(ui,force)
     if ui.closed then return end
     local v=main.view(ui.id)
     local phase=v and v.phase or "result"
-    local visible=false
-    if phase=="main" then
-        local hero=api.rogue.state.get_by_player_id(ui.id)
-        visible=hero~=nil and not hero.currentOffer and not api.evolution.main.pending(ui.id)
-    elseif phase=="prepare" or phase=="switch" or phase=="manage" then visible=true end
+    local visible=phase=="main" and api.rogue.state.get_by_player_id(ui.id)~=nil
+        or phase=="prepare" or phase=="switch" or phase=="fight" or phase=="manage"
     local e=v and v.event
-    local badge=e and e.enabled and (e.activeCount or 0)>=6 and (visible or phase=="fight")
+    local badge=e and e.enabled and (e.activeCount or 0)>=6 and visible
     if badge~=ui.badgeVisible then
         ui.badgeVisible=badge
         if badge then ui.badgeText:text(tint(themeColors[e.theme] or gold,"★ "..e.badge)) end
@@ -668,13 +664,24 @@ local function refresh(ui,force)
     end
     if visible~=ui.visible then
         ui.visible=visible
-        ui.combat:sidebar(ui.root,visible)
+        ui.root:show(visible)
         if not visible then ui.close() end
     end
     if not v then return end
     ui.v=v
+    -- 未读档、空仓与首枚入库可能使用同一版本号。切换时清除旧筛选和操作。
+    local bagSize=v.s and #v.s.bag or -1
+    if ui.bagSize~=bagSize then
+        if bagSize<=0 or (ui.bagSize or -1)<=0 then
+            ui.sheet,ui.filters,ui.part=1,{0,0,0,0,0},0
+            ui.selected,ui.refs,ui.unequip,ui.seal6Focus=nil,nil,nil,nil
+            if ui.page<=4 then ui.confirm,ui.hint=nil,nil end
+        end
+        ui.bagSize,force=bagSize,true
+    end
     local preset=v.preset and v.preset>=1 and v.preset<=8 and v.preset or 1
     if ui.phase~=phase or ui.activePreset~=preset then
+        if phase=="fight" and ui.phase~=phase then ui.combat:close_meta() end
         ui.phase,ui.activePreset,ui.preset=phase,preset,preset
         ui.confirm,ui.refs,ui.hint=nil,nil,nil
         force=true
@@ -682,7 +689,7 @@ local function refresh(ui,force)
         elseif visible and v.eligible and phase=="manage" then
             ui.sheet,ui.filters=1,{0,0,0,0,0}
             select_item(ui,v.loot and v.loot[1])
-            show(ui,6)
+            show(ui,4)
         end
     end
     if not ui.open then return end
@@ -695,7 +702,7 @@ local function refresh(ui,force)
     if ui.selected and (not v.s or not rules.find(v.s,ui.selected)) then ui.selected=nil end
     local state=table.concat({rev,v.seconds or 0,v.status or "",v.message or "",v.reason or "",
         v.kind or "",tostring(v.bothOpen),v.vote or "",v.sealVotes or 0,v.eventVotes or 0,v.skipEvent and 1 or 0,
-        e.status or "",e.reason or "",e.bookPending and 1 or 0,e.count or -1,e.points or -1,e.tickets or -1,tostring(e.monthly),
+        e.status or "",e.reason or "",e.count or -1,e.tickets or -1,tostring(e.monthly),
         v.skip and 1 or 0,v.done and 1 or 0,v.eligible and 1 or 0,v.locked and 1 or 0},"/")
     if force or state~=ui.cache or (ui.page==4 and v.phase=="main") then
         ui.cache=state
@@ -721,8 +728,8 @@ function M.start()
         :relation(UI_ALIGN_TOP,UIGame,UI_ALIGN_TOP,0,-0.082):show(false)
     ui.body=UIBackdrop(kit.."body",ui.root):size(0.660,0.335):texture("UI\\JiuDou\\body.blp")
         :relation(UI_ALIGN_CENTER,ui.root,UI_ALIGN_CENTER,0,0):show(false)
-    ui.toggle=ui.combat:shortcut(UIButton(kit.."open",ui.root,{_hasBorder=false,_hasMark=false}),"seal"):text("战印")
-    ui.festival=ui.combat:shortcut(UIButton(kit.."festival",ui.root,{_hasBorder=false,_hasMark=false}),"festival"):text("活动")
+    ui.toggle,ui.lightSeal=ui.combat:meta_button(kit.."open",ui.root,"seal")
+    ui.festival,ui.lightEvent=ui.combat:meta_button(kit.."festival",ui.root,"festival")
     -- 头像旁的星徽独立于加赛抽屉，战斗中也只展示开局生效的当期外观。
     ui.badge=UIBackdrop(kit.."badge",UIGame):size(0.071,0.017):texture(chip)
         :relation(UI_ALIGN_CENTER,UIGame,UI_ALIGN_LEFT_BOTTOM,0.246,0.148):show(false)
@@ -730,12 +737,11 @@ function M.start()
         :relation(UI_ALIGN_CENTER,ui.badge,UI_ALIGN_CENTER,0,0):textAlign(TEXT_ALIGN_CENTER):show(true)
     function ui.close()
         ui.combat:release_drawer(ui)
-        if ui.open then cover_tracker(false) end
         ui.open=false
         ui.confirm,ui.refs=nil,nil
         ui.body:show(false)
-        ui.toggle:texture(chip)
-        ui.festival:texture(chip)
+        ui.lightSeal(false)
+        ui.lightEvent(false)
     end
     function ui.refresh(force) refresh(ui,force) end
     ui.toggle:onEvent(eventKind.uiLeftClick,function()
@@ -749,7 +755,7 @@ function M.start()
     scope:own(function()
         ui.closed=true
         ui.close()
-        ui.combat:sidebar(ui.root,false)
+        ui.root:show(false)
         class.destroy(ui.badge)
         class.destroy(ui.root)
         if current==ui then current=nil end

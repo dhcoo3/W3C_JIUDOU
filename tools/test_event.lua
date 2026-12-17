@@ -66,7 +66,7 @@ JiuDou.platform.settlement={
     commit_event=function(r,id)
         assert(r==run and not awards[id])
         awards[id]=true
-        return {points=3,count=3,gain=1,tier=1,status="已提交"}
+        return {count=3,tier=1,status="已提交"}
     end,
 }
 local trigger,msg
@@ -112,7 +112,7 @@ main.finish(0,true,"重复","event")
 main.finish(2,true,"误发","event")
 local v=main.view(0).event
 assert(awards[0] and not awards[2] and v.count==3 and v.activeCount==2 and v.unlock==v.title)
-assert(data.players[0].eventGain==1 and not data.players[2].eventAwarded)
+assert(data.players[0].eventAwarded and not data.players[0].eventGain and not data.players[2].eventAwarded)
 main.phase("switch",15,"seal")
 seat=2
 main.send("skip")

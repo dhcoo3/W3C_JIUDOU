@@ -2,7 +2,7 @@
 local M = {}
 local archive = JiuDou.module("platform.archive")
 local eligibility = JiuDou.module("platform.eligibility")
-local catalog = JiuDou.module("gameplay.adventure.catalog")
+local items = JiuDou.module("gameplay.meta.items")
 local schema = JiuDou.module("platform.archive_schema")
 local adapter = JiuDou.module("platform.kk_adapter")
 local cultivation = JiuDou.module("gameplay.meta.cultivation")
@@ -17,7 +17,12 @@ end
 function M.get_receipt(id)
     if not receipts[id] then return nil end
     local copy = {}
-    for k, v in pairs(receipts[id]) do copy[k] = v end
+    for k, v in pairs(receipts[id]) do
+        if type(v)=="table" then
+            copy[k]={}
+            for stat,n in pairs(v) do copy[k][stat]=n end
+        else copy[k]=v end
+    end
     return copy
 end
 
@@ -36,10 +41,14 @@ local function achievement_delta(r, mask)
         end
         if achievements.has(mask, i) and not achievements.has(old, i) then names[#names+1] = def.name end
     end
-    local oldD, oldL = achievements.bonus(old)
-    local newD, newL, count = achievements.bonus(mask)
+    local before, _, oldPower = achievements.bonus(old)
+    local after, count, newPower = achievements.bonus(mask)
     r.achievementAdded, r.achievementNames = #names, table.concat(names, "、")
-    r.achievementDamageGain, r.achievementLifeGain = newD - oldD, newL - oldL
+    r.achievementGains, r.achievementPowerGain = {}, newPower-oldPower
+    for stat,n in pairs(after) do
+        local delta=n-(before[stat] or 0)
+        if delta>0 then r.achievementGains[stat]=delta end
+    end
     r.achievementAfter, r.achievementCount = mask, count
     if #names == 0 then r.achievementStatus = "成就无新增" return end
     local raw = codec.encode_achievements(mask)
@@ -59,17 +68,48 @@ local function preview_achievements(profile, row, r)
     return achievement_delta(r, mask)
 end
 
+-- 只用主线终点冻结的去重记录。装备和遗物各自持有场次标记，独立保护及提交。
+local itemLabels={equipment="装备",relic="遗物"}
+local function preview_items(kind, profile, row, r)
+    local old,seen=profile[kind],row[kind.."Seen"]
+    local label,status=itemLabels[kind],kind.."Status"
+    local stamp=codec.hero_stamp(r.runId)
+    r[status]=label.."档已保护"
+    if not old or not stamp or type(seen)~="table" then return nil end
+    if old.stamp==stamp then
+        r[status]=label.."本场已记录"
+        return nil
+    end
+    local nextRecord={xp={},stamp=stamp}
+    local gain,levels=0,0
+    for i,xp in ipairs(old.xp) do
+        local value=xp
+        if seen[i]==true then
+            value=math.min(items.MAX_XP,xp+items.AWARD)
+            gain=gain+value-xp
+            levels=levels+items.level(value)-items.level(xp)
+        end
+        nextRecord.xp[i]=value
+    end
+    if gain==0 then r[status]=label.."无新增" return nil end
+    local raw=codec.encode_items(kind,nextRecord)
+    if not raw then return nil end
+    r[kind.."Gain"],r[kind.."Upgrades"]=gain,levels
+    r[status]=label.."待提交"
+    return raw
+end
+
 function M.preview(data, id)
     local profile = archive.get_profile(id)
     local r = eligibility.evaluate(data, id, profile)
     r.runId, r.mode, r.before, r.after = data.runId, profile.mode, profile.cleared, profile.cleared
-    r.progressStatus, r.bookStatus = "未提交", "图鉴未提交"
+    r.progressStatus = "未提交"
     if not r.eligible then
         r.progressStatus = r.reason
         return r
     end
     if r.mode == "live" then
-        r.progressStatus, r.bookStatus = "正式档只读", "图鉴未开放"
+        r.progressStatus = "正式档只读"
         return r
     end
     r.after = r.advance and data.stage or r.before
@@ -78,25 +118,14 @@ function M.preview(data, id)
     local encoded = account and codec.encode_account(account)
     if account and not encoded then r.accountStatus = "修行编码失败" end
     local row = data.players[id]
-    local key, hero, points
+    local mastery
     if row.heroCode and row.heroCode ~= "" then
-        key, hero, points = JiuDou.gameplay.meta.heroes.preview(profile.heroes, data, row, r)
+        mastery = JiuDou.gameplay.meta.heroes.preview(profile.heroes, data, row, r)
     end
     local flags = preview_achievements(profile, row, r)
-    local old = catalog.decode(profile.book)
-    local merged = old and catalog.merge(profile.book, row.catalog)
-    if not merged then
-        r.bookStatus = "图鉴已保护"
-        return r, nil, encoded, key, hero, points, flags
-    end
-    local book = catalog.decode(merged)
-    r.addedItems, r.addedBonds = book.count - old.count, book.groups - old.groups
-    if merged == profile.book then
-        r.bookStatus = "图鉴无新增"
-        return r, nil, encoded, key, hero, points, flags
-    end
-    r.bookStatus = "图鉴待提交"
-    return r, merged, encoded, key, hero, points, flags
+    local records={}
+    for _,kind in ipairs(schema.itemKeys) do records[kind]=preview_items(kind,profile,row,r) end
+    return r, records, encoded, mastery, flags
 end
 
 local function submit(id, field, value)
@@ -118,7 +147,7 @@ function M.commit_main(data)
     for id = 0, 11 do
         local row = data.players[id]
         if row then
-            local r, merged, account, key, hero, points, flags = M.preview(data, id)
+            local r, records, account, mastery, flags = M.preview(data, id)
             if r.eligible and r.mode == "test" then
                 if r.advance then
                     r.progressSubmitted = submit(id, "progress", tostring(r.after))
@@ -128,28 +157,29 @@ function M.commit_main(data)
                     r.accountSubmitted = submit(id, "account", account)
                     r.accountStatus = r.accountSubmitted and "修行已提交" or "修行未确认"
                 end
-                if merged then
-                    r.bookSubmitted = submit(id, "relic", merged)
-                    r.bookStatus = r.bookSubmitted and "图鉴已提交" or "图鉴未确认"
+                for _,kind in ipairs(schema.itemKeys) do
+                    if records[kind] then
+                        local ok=submit(id,kind,records[kind])
+                        r[kind.."Submitted"]=ok
+                        r[kind.."Status"]=itemLabels[kind]..(ok and
+                            ("熟练度 +"..r[kind.."Gain"].." · "..r[kind.."Upgrades"].."件升级") or "提交未确认")
+                    end
                 end
-                if hero then
-                    r.heroSubmitted = submit(id, key, hero)
-                    r.heroStatus = r.heroSubmitted and (r.doubleMastery and "双专精达成" or "专精胜场+1") or "战绩未确认"
-                end
-                if points then
-                    r.heroBookSubmitted = submit(id, "heroBook", points)
-                    local text = r.heroBookRepair and "星点已补记" or ("星点+1 " .. r.heroPoints .. "/5")
-                    r.heroBookStatus = r.heroBookSubmitted and text or "星点未确认"
+                if mastery then
+                    r.heroBookSubmitted = submit(id, "heroBook", mastery)
+                    local up = r.heroLevel > r.heroLevelBefore and ("  升至 Lv."..r.heroLevel) or ""
+                    r.heroBookStatus = r.heroBookSubmitted and (r.heroName.." 熟练度 +"..r.heroGain..up)
+                        or "熟练度提交未确认"
                 end
                 submit_achievements(id, r, flags)
             end
             receipts[id], resultRows[id] = r, row
             row.receipt = M.get_receipt(id)
             if data.outcome == "WIN" then
-                row.archive, row.bookStatus = r.progressStatus, r.bookStatus
+                row.archive = r.progressStatus
             end
             print("JD_SETTLE run=" .. data.runId .. " player=" .. id .. " reason=" .. r.reason
-                .. " account=" .. (r.accountStatus or "-") .. " hero=" .. (r.heroStatus or "-") .. " stars=" .. (r.heroBookStatus or "-")
+                .. " account=" .. (r.accountStatus or "-") .. " mastery=" .. (r.heroBookStatus or "-")
                 .. " achievement=" .. (r.achievementStatus or "-") .. " new=" .. (r.achievementAdded or 0)
                 .. " bosses=" .. tostring(r.bossCount) .. " observation=" .. r.observation)
         end
@@ -197,8 +227,7 @@ function M.reward_accepted(kind, run, id)
     return true
 end
 
--- 由巡界战裁决后进入。先提交周期记录及图鉴目标，受理后再把目标镜像到 JT1HERO。
--- 两次调用都不修改开局战力。未确认的活动档不重试、不发双王成就。
+-- 巡界独立结算周期次数和外观，不依赖熟练度回执。
 function M.commit_event(run,id)
     local r,row=receipts[id],resultRows[id]
     if not r or not row or r.mode~="test" or not r.eligible or r.runId~=run or row.left then
@@ -214,35 +243,24 @@ function M.commit_event(run,id)
     local stamp=codec.hero_stamp(run)
     local after,err=rules.reward(before,current,stamp)
     if not after then return nil,err end
-    local points=profile.heroes and profile.heroes.points
-    local hero=r.heroIndex
-    if not hero then return nil,"主线英雄或专精未确认" end
-    if not points or r.heroBookSubmitted==false or r.progressSubmitted==false then
-        return nil,"主线或图鉴回执待核实"
+    if r.progressSubmitted==false then return nil,"主线进度待核实" end
+    -- 只有旧档未完成迁移时保留历史目标，避免巡界先于熟练度成功落盘时丢失补记。
+    local xp=profile.heroes and profile.heroes.xp
+    if not xp or xp.legacy then
+        after.hero,after.points=before.hero,before.points
     end
-    local prior=points[hero]
-    if r.heroBookSubmitted and r.heroPoints then prior=math.max(prior,r.heroPoints) end
-    if prior<5 and not r.heroBookSubmitted and points.stamp~=stamp then return nil,"主线星点未提交" end
-    local goal=math.min(5,prior+1)
-    after.hero,after.points=hero,goal
     local raw=codec.encode_event(after)
-    local merged={points[1],points[2],points[3],points[4],stamp=stamp}
-    merged[hero]=goal
-    local book=codec.encode_hero(1,merged)
-    if not raw or not book then return nil,"活动编码异常" end
+    if not raw then return nil,"活动编码异常" end
     r.eventClaimed=true
     r.eventSubmitted=submit(id,"event",raw)
     if not r.eventSubmitted then
         row.receipt=M.get_receipt(id)
         return nil,"活动提交未确认"
     end
-    r.eventPeriod,r.eventCount,r.eventPoints=current.period,after.count,goal
-    r.eventGain=goal-prior
-    if r.eventGain>0 then r.eventBookSubmitted=submit(id,"heroBook",book) end
-    local status=r.eventBookSubmitted==false and "已提交，图鉴待补记" or "已提交"
+    r.eventPeriod,r.eventCount=current.period,after.count
     local tier=rules.tier(after.count)
     M.reward_accepted("event",run,id)
-    return {count=after.count,points=goal,gain=r.eventGain,status=status,
+    return {count=after.count,status="已提交",
         tier=tier>rules.tier(before.count) and tier or nil}
 end
 

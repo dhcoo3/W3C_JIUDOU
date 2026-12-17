@@ -79,6 +79,7 @@ local j = {
 J = {Common = j}
 dofile(root .. "core/00_namespace.lua")
 dofile(root .. "core/30_resource.lua")
+dofile(root .. "gameplay/meta/achievements.lua")
 local panel = dofile(root .. "gameplay/runMode/result_panel.lua")
 local function click(id, name)
     local source = visible[id]
@@ -108,16 +109,16 @@ end
 local receipt = {
     mode = "test", eligible = true, reason = "合格首通", before = 19, after = 20,
     accountSubmitted = true, accountStatus = "修行已提交", xpGain = 40, levelBefore = 9, levelAfter = 10,
-    sealAccepted = true, eventAccepted = true, eventBookSubmitted = true,
+    sealAccepted = true, eventAccepted = true, heroBookStatus = "后羿 熟练度 +10  升至 Lv.10",
     achievementSubmitted = true, achievementAdded = 12, achievementStatus = "成就已提交",
-    achievementDamageGain = 150, achievementLifeGain = 200,
+    achievementBefore = 0, achievementAfter = 4095,
     achievementNames = "初破九王、普通登顶、双宝共鸣、借力天灾、困难登顶、五关立足、困难过半、五战告捷、三域在握、全身而退、九域归一、双王尽破",
-    progressSubmitted = true, bookSubmitted = true, observation = "参与不足两场，仅记录",
-    progressStatus = "进度已提交", bookStatus = "图鉴已提交", addedItems = 12, addedBonds = 3,
+    progressSubmitted = true, equipmentSubmitted = true, relicSubmitted = true, observation = "参与不足两场，仅记录",
+    progressStatus = "进度已提交", equipmentStatus = "装备熟练度 +35 升级35件", relicStatus = "遗物熟练度 +36 升级36件",
 }
 local me = {
     eventReason = "已击败巡界星君", eventStatus = "已提交", eventCount = 6,
-    eventGain = 1, eventUnlock = "雷霆星徽",
+    eventUnlock = "雷霆星徽",
     name = "后羿", level = 99, deaths = 3, occupied = 9, bossCount = 1,
     damage = 124000000, taken = 3000, healing = 1430, kills = 600, elites = 84,
     routeIds = {1, 2, 3, 4, 5, 6, 7, 8, 9}, specialization = "星火", awakened = true,
@@ -169,17 +170,18 @@ click(9, "资格与存档")
 has(9, "跳关陪练")
 has(9, "预计", false)
 click(0, "资格与存档")
-has(0, "本局遗物 36")
+has(0, "遗物36")
+has(0, "后羿 熟练度 +10  升至 Lv.10")
 has(0, "19→20关")
-has(0, "预计遗物 +12")
+has(0, "装备熟练度 +35")
+has(0, "遗物熟练度 +36")
 has(0, "修行已提交 经验+40 9→10级")
 has(0, "下局读取时核验")
 has(0, "成就+12")
 click(0, "成就回执")
 has(0, "4/5")
 has(0, "已提交 12 项")
-has(0, "直伤 +1.50%")
-has(0, "生命 +2.00%")
+has(0, "战力 +400")
 has(0, "初破九王")
 has(0, "九域归一")
 click(9, "成就回执")
@@ -194,7 +196,7 @@ click(0, "加赛回执")
 has(0, "5/5")
 has(0, "已击败巡界星君")
 has(0, "本期 6/9")
-has(0, "图鉴 +1")
+has(0, "图鉴 +1", false)
 has(0, "雷霆星徽")
 has(0, "双王尽破  本局点亮")
 click(0, "成就回执")
@@ -215,42 +217,44 @@ for _, outcome in ipairs({"WIPE", "TIMEOUT", "ABORT", "WIN"}) do
     data.outcome = outcome
     data.reason = outcome == "WIN" and "挑战胜利" or "挑战失败"
     if outcome == "WIN" then
-        receipt.reason, receipt.progressStatus, receipt.bookStatus = "合格重打", "进度保持", "图鉴未确认"
-        receipt.progressSubmitted, receipt.bookSubmitted = nil, false
+        receipt.reason, receipt.progressStatus, receipt.equipmentStatus = "合格重打", "进度保持", "装备熟练度未确认"
+        receipt.progressSubmitted, receipt.equipmentSubmitted, receipt.relicSubmitted = nil, false, false
+        receipt.relicStatus = "遗物熟练度未确认"
         receipt.accountSubmitted, receipt.accountStatus = false, "修行未确认"
         receipt.achievementSubmitted, receipt.achievementStatus = false, "成就未确认"
-        receipt.eventBookSubmitted = false
-        me.eventStatus = "已提交，图鉴待补记"
+        receipt.heroBookStatus = "熟练度提交未确认"
+        me.eventStatus = "已提交"
     end
     assert(panel.show(data, scope))
     click(0, "资格与存档")
     has(0, "预计", false)
     has(0, "19→20关", false)
     if outcome == "WIN" then has(0, "修行未确认") has(0, "经验+", false) end
-    has(0, outcome == "WIN" and "图鉴未确认" or "本局不计入局外进度")
+    has(0, outcome == "WIN" and "装备熟练度未确认" or "本局不计入局外进度")
     click(0, "成就回执")
     has(0, outcome == "WIN" and "成就未确认" or "本局不新增成就")
     has(0,"初破九王",false)
     has(0,"+1.50%",false)
     click(0,"加赛回执")
-    has(0, outcome == "WIN" and "图鉴待补记" or "主线未通关")
+    has(0, outcome == "WIN" and "本期 6/9" or "主线未通关")
     has(0, "图鉴 +1", false)
     has(0, "本局点亮", false)
     cleanup(scope)
 end
--- 主线成就已受理，双王追加失败。满星不显示虚假的额外星点。
+-- 主线成就已受理，双王追加失败。巡界不显示旧图鉴奖励。
 receipt.achievementSubmitted,receipt.achievementStatus,receipt.dualSubmitted=true,"成就已提交",false
 receipt.achievementNames,receipt.achievementAdded="初破九王",1
-receipt.eventBookSubmitted,receipt.eventPoints,me.eventGain=nil,5,0
+receipt.achievementAfter=1
 me.eventStatus="已提交"
 scope=JiuDou.core.resource.scope("result")
 assert(panel.show(data,scope))
 click(0,"资格与存档")
 click(0,"成就回执")
 has(0,"初破九王")
+has(0,"攻击 +20")
 has(0,"双王追加未确认")
 click(0,"加赛回执")
-has(0,"图鉴已满")
+has(0,"图鉴已满",false)
 has(0,"图鉴 +0",false)
 has(0,"双王尽破  提交未确认")
 cleanup(scope)
@@ -269,7 +273,7 @@ has(0,"成就无新增")
 has(0,"初破九王",false)
 cleanup(scope)
 me.receipt = {eligible = true, mode = "live", reason = "合格重打", before = 20,
-    progressStatus = "正式档只读", bookStatus = "图鉴未开放"}
+    progressStatus = "正式档只读"}
 scope = JiuDou.core.resource.scope("result")
 assert(panel.show(data, scope))
 click(0, "资格与存档")

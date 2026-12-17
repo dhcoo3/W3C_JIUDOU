@@ -6,7 +6,6 @@ local units = JiuDou.config.units
 local monster_config = JiuDou.module("gameplay.monster.config")
 local formula = JiuDou.module("gameplay.gold.formula")
 local sync = JiuDou.module("gameplay.gold.sync")
-local damage_numbers = JiuDou.module("gameplay.combat.damage_numbers")
 local damage_service = JiuDou.module("gameplay.combat.damage")
 local events = JiuDou.core and JiuDou.core.events
 
@@ -120,7 +119,7 @@ local function change_balance(player_id, current, balance, reason)
     return true
 end
 
-local function apply_sync_balance(event_id, player_id, amount, spending, x, y, reason)
+local function apply_sync_balance(event_id, player_id, amount, spending, reason)
     if event_id <= last_applied_event_id or not valid_player_id(player_id) or amount < 0 then
         return false
     end
@@ -129,11 +128,7 @@ local function apply_sync_balance(event_id, player_id, amount, spending, x, y, r
     local new_balance = current + (spending and -amount or amount)
     if new_balance < 0 then return false end
     last_applied_event_id = event_id
-    local applied = change_balance(player_id, current, new_balance, reason)
-    if applied and x ~= nil and y ~= nil then
-        damage_numbers.show_gold(x, y, amount)
-    end
-    return applied
+    return change_balance(player_id, current, new_balance, reason)
 end
 
 local function on_sync_message(message, sender_id)
@@ -153,10 +148,10 @@ local function on_sync_message(message, sender_id)
         return
     end
     apply_sync_balance(event_id, player_id, amount, parts[1] == "GOLD_SPEND",
-        tonumber(parts[7]), tonumber(parts[8]), parts[9] or parts[1])
+        parts[9] or parts[1])
 end
 
-local function broadcast_balance(kind, player_id, amount, new_balance, x, y, reason)
+local function broadcast_balance(kind, player_id, amount, new_balance, reason)
     next_event_id = next_event_id + 1
     local message = table.concat({
         kind,
@@ -165,8 +160,7 @@ local function broadcast_balance(kind, player_id, amount, new_balance, x, y, rea
         tostring(player_id),
         tostring(amount),
         tostring(new_balance),
-        x ~= nil and tostring(math.floor(x)) or "-",
-        y ~= nil and tostring(math.floor(y)) or "-",
+        "-", "-", -- 沿用同步协议的两个预留坐标位。
         tostring(reason or kind):gsub("[|\r\n]", "_"):sub(1, 60),
     }, "|")
     return sync.broadcast(message)
@@ -190,7 +184,7 @@ local function on_damage_report(report)
     info.recordedDamage = info.recordedDamage + effective_damage
 end
 
-local function issue_award(player_id, raw_amount, kind, x, y, reason)
+local function issue_award(player_id, raw_amount, reason)
     if not valid_player_id(player_id) or raw_amount <= 0 then return false end
     local amount = formula.apply_bonus(raw_amount, get_bonus(player_id), config.settings.maxGoldDropBonusPercent)
     if amount <= 0 then return false end
@@ -198,16 +192,14 @@ local function issue_award(player_id, raw_amount, kind, x, y, reason)
     local new_balance = clamp_gold(current + amount)
     local actual_amount = new_balance - current
     if actual_amount <= 0 then return false end
-    return broadcast_balance(kind or "GOLD_AWARD", player_id, actual_amount, new_balance, x, y, reason)
+    return broadcast_balance("GOLD_AWARD", player_id, actual_amount, new_balance, reason)
 end
 
-local function settle_monster(info, dying_unit)
+local function settle_monster(info)
     if not sync.is_host() then return end
     local pool = formula.base_reward(units, info.rawcode)
     if pool <= 0 then return end
 
-    local x = type(jass.GetUnitX) == "function" and jass.GetUnitX(dying_unit) or nil
-    local y = type(jass.GetUnitY) == "function" and jass.GetUnitY(dying_unit) or nil
     local awards = {}
     if info.kind == "normal" then
         local killer = type(jass.GetKillingUnit) == "function" and jass.GetKillingUnit() or nil
@@ -224,7 +216,7 @@ local function settle_monster(info, dying_unit)
 
     local kind = units[info.rawcode].baseUnitId == "G0M1" and "special_gold" or info.kind
     for player_id, amount in pairs(awards) do
-        issue_award(player_id, amount, "GOLD_AWARD", x, y, "monster." .. kind)
+        issue_award(player_id, amount, "monster." .. kind)
     end
 end
 
@@ -234,7 +226,7 @@ local function on_unit_death()
     if info == nil or info.settled then return end
     info.settled = true
     monster_by_unit[dying_unit] = nil
-    settle_monster(info, dying_unit)
+    settle_monster(info)
 end
 
 --- 注册新生成的怪物；奖励直接读取该单位难度变体的 goldRep。
@@ -311,7 +303,7 @@ function module.add(player_id, amount, reason)
     if not started or not sync.is_host() or not valid_player_id(player_id) or not is_integer(amount) or amount <= 0 then
         return false
     end
-    return issue_award(player_id, amount, "GOLD_AWARD", nil, nil, reason)
+    return issue_award(player_id, amount, reason)
 end
 
 --- 房主尝试扣除原生金币；未来神秘商店可复用。
@@ -321,7 +313,7 @@ function module.try_spend(player_id, amount, reason)
     end
     local current = get_native_gold(player_id)
     if current < amount then return false end
-    return broadcast_balance("GOLD_SPEND", player_id, amount, current - amount, nil, nil, reason)
+    return broadcast_balance("GOLD_SPEND", player_id, amount, current - amount, reason)
 end
 
 function module.start(selection, hero_results)

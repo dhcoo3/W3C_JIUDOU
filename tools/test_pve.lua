@@ -7,15 +7,22 @@ local function noop() end
 local function yes() return true end
 local function identity(x) return x end
 local function zero() return 0 end
-local function run(seed, win, mode, level, stress, viewer, profile)
+local function run(seed, win, mode, level, stress, viewer, profile, check_aggro)
     local heroCode = profile and profile.code or "H0N0"
     local projection, wallet, grants = {}, 6500, 0
     local actor, count = 0, viewer and 2 or 1
+    local left_players = {}
     local checkpoints = {}
     local started = os.clock()
     local frames, units, deaths, chat, errors = 0, {}, {}, {}, {}
     local hero, dead, input, step, result, paused, selected
-    local normal_slots, guardians, specials, elites = {}, {}, {}, {}
+    local normal_slots, guardians, specials, elites, chests = {}, {}, {}, {}, {}
+    local killer
+    local native_units = {}
+    local function native_id(raw)
+        local a,b,c,d=raw:byte(1,4)
+        return ((a*256+b)*256+c)*256+d
+    end
     local special_count, capacity_notices, counter_uses = 0, 0, 0
     local final_boss, final_hits, first_hit = nil, 0, nil
     local live, peak = 0, 0
@@ -53,14 +60,14 @@ local function run(seed, win, mode, level, stress, viewer, profile)
         GetManipulatingUnit=function() return carrier end, GetManipulatedItem=function() return picked end,
         Player = identity, GetPlayerId = identity, GetLocalPlayer = function() return viewer or 0 end, GetTriggerPlayer = function() return actor end,
         SelectUnit = function(u) selected = u end, ClearSelection = noop, SetCameraPosition = noop,
-        PLAYER_SLOT_STATE_PLAYING = 1, GetPlayerSlotState = function(id) return id < count and 1 or 0 end,
+        PLAYER_SLOT_STATE_PLAYING = 1, GetPlayerSlotState = function(id) return id < count and not left_players[id] and 1 or 0 end,
         MAP_CONTROL_USER = 0, GetPlayerController = zero, GetHeroLevel = function() return 25 end,
         UNIT_STATE_LIFE = "life", UNIT_STATE_MAX_LIFE = "max", EVENT_PLAYER_UNIT_DEATH = 1,
         GetUnitState = function(u,k) return u[k] end, SetUnitState = function(u,k,v) u[k] = v end,
         GetWidgetLife = function(u) return u.life end, GetHandleId = function(u) return u.id end,
         GetUnitX = function(u) return u.x end, GetUnitY = function(u) return u.y end,
         GetOwningPlayer = function(u) return u.owner end,
-        GetDyingUnit = function() return dead end, GetKillingUnit = function() return hero end,
+        GetDyingUnit = function() return dead end, GetKillingUnit = function() return killer or hero end,
         GetEventPlayerChatString = function() return input end,
         CreateTrigger = factory("triggers"), DestroyTrigger = release,
         AddSpecialEffect = effect, AddSpecialEffectTarget = effect, DestroyEffect = release,
@@ -73,8 +80,13 @@ local function run(seed, win, mode, level, stress, viewer, profile)
         end,
         CreateUnit = function(owner, raw, x, y)
             assert(raw and x and y)
-            local u = {id = #units + 1, x = x, y = y, owner = owner, life = 100, max = 100}
+            local u = {id = #units + 1, x = x, y = y, owner = owner, life = 100, max = 100, raw = raw}
+            local base = native_units[raw]
+            if base then
+                u.life, u.max, u.attack, u.armor = base.HP, base.HP, base.dmgplus1, base.def
+            end
             units[u.id] = u
+            if raw == native_id("uTrC") then chests[#chests+1] = u end
             live = live + 1
             peak = math.max(peak, live)
             return u
@@ -93,9 +105,27 @@ local function run(seed, win, mode, level, stress, viewer, profile)
         DialogSetMessage = function(_, text) result = text end,
     }
     for method in ("TriggerRegisterUnitEvent TriggerRegisterPlayerEvent "
-        .. "IssuePointOrder IssueTargetOrder IssueImmediateOrder "
+        .. "IssueImmediateOrder "
         .. "PingMinimapEx PingMinimap UnitShareVision SetUnitScale SetUnitVertexColor SetUnitMoveSpeed PauseUnit "
         .. "DialogAddQuitButton DialogDisplay DialogDestroy"):gmatch("%S+") do j[method] = noop end
+    j.IssueTargetOrder = function(_, order) return order == "attack" end
+    j.IssuePointOrder = function(_, order) return order == "move" end
+    if check_aggro then
+        j.SetUnitAcquireRange = function(unit, radius) unit.acquire = radius end
+        j.SetUnitCreepGuard = function(unit, enabled) unit.creep_guard = enabled end
+        j.RemoveGuardPosition = function(unit) unit.no_guard_position = true end
+        j.GetUnitCurrentOrder = function(unit) return unit.order or 0 end
+        j.IssueTargetOrder = function(unit, order, target)
+            if unit.reject_attack then unit.reject_attack = nil return false end
+            unit.order, unit.target = order == "attack" and 851983 or order, target
+            unit.attacks = (unit.attacks or 0) + 1
+            return true
+        end
+        j.IssuePointOrder = function(unit, order, x, y)
+            unit.order, unit.target, unit.move_x, unit.move_y = order, nil, x, y
+            return true
+        end
+    end
     J, JiuDou = {Common = j}, nil
     load_module("core/00_namespace")
     local core, publish = JiuDou.core, JiuDou.publish
@@ -108,6 +138,11 @@ local function run(seed, win, mode, level, stress, viewer, profile)
     }
     for _, name in ipairs({"regions","units","abilities","buffs","boss_affixes","equipment"}) do
         dofile(root .. "config/" .. name .. ".lua")
+    end
+    for raw,row in pairs(JiuDou.config.units) do
+        if (row.baseUnitId and not row.spawnRawcode) or raw:match("^R[2-9][MR]1$") then
+            native_units[native_id(raw)] = row
+        end
     end
     local function mock(path, value) publish("gameplay." .. path, value) end
     publish("platform.sync", {register_sync_data = function() return false end})
@@ -148,9 +183,19 @@ local function run(seed, win, mode, level, stress, viewer, profile)
             u.max, u.life = base + delta, base + delta
             return true
         end,
+        apply_initial_signed_projection = function(u, positive, _, delta)
+            if positive[1] == "ED00" then u.attack = u.attack + delta
+            else u.armor = u.armor + delta / 10 end
+            return true
+        end,
     })
     local function registered(unit, _, raw)
         unit.registered = true
+        local row = JiuDou.config.units[raw]
+        if row and row.baseUnitId and row.baseUnitId:match("^N[1-9][MR]1$") then
+            assert(unit.attack == row.dmgplus1 and unit.armor == row.def)
+            if frames == 0 then assert(unit.max == row.HP and unit.life == row.HP) end
+        end
         if not stress then return end
         local config = JiuDou.gameplay.monster.config
         if raw == config.get_variant_rawcode(config.SPECIAL_GOLD_RAWCODE)
@@ -184,6 +229,13 @@ local function run(seed, win, mode, level, stress, viewer, profile)
         assert(count >= 0 and count <= 300)
         special_count = count
     end})
+    local function assert_regional_object(slot)
+        local row = JiuDou.config.units[slot.rawcode]
+        local role = row.baseUnitId:sub(3,3) == "M" and "melee" or "ranged"
+        local region = JiuDou.config.regions["Map_Block_" .. slot.blockId]
+        local object = assert(region[role .. "Object"])
+        assert(slot.spawnRawcode == object and slot.unit.raw == native_id(object))
+    end
     mock("monster.timeline", {create = function() return {
         stop = function() step = nil end,
         start_scheduler = function(_,dt,fn) assert(dt == 0.25) step = fn return true end,
@@ -191,14 +243,16 @@ local function run(seed, win, mode, level, stress, viewer, profile)
             assert(#queue == 477)
             for _, slot in ipairs(queue) do
                 spawn(slot)
-                if slot.kind == "normal" then normal_slots[#normal_slots+1] = slot
+                if slot.kind == "normal" then
+                    assert_regional_object(slot)
+                    normal_slots[#normal_slots+1] = slot
                 elseif slot.kind == "elite" then elites[#elites+1] = slot end
             end
             finish()
             return true
         end,
     } end})
-    for _, name in ipairs({"meta/cultivation","meta/heroes","runMode/config","monster/config","monster/random","monster/initial_queue","monster/main",
+    for _, name in ipairs({"meta/cultivation","meta/heroes","runMode/config","monster/config","monster/random","monster/initial_queue","monster/chests","monster/main",
         "adventure/catalog","adventure/challenge","adventure/disaster","adventure/field","adventure/main","adventure/panel","adventure/powers","adventure/relics","adventure/relic_panel","rogue/talents",
         "domain/blessings","domain/main","domain/panel","evolution/main","breakthrough/main","runMode/workshop","runMode/match","runMode/balance","runMode/contribution","runMode/pve"}) do
         load_module("gameplay/" .. name)
@@ -236,7 +290,79 @@ local function run(seed, win, mode, level, stress, viewer, profile)
             info.unit.reward_event = true
         end
     end)
-    assert(#units == 477 + count and heroes[(viewer or 0)+1].unit == selected)
+    assert(#chests == 90 and #units == 477 + count + #chests and heroes[(viewer or 0)+1].unit == selected)
+    local chest_blocks = {}
+    for _, chest in ipairs(chests) do
+        for _, area in ipairs(api.monster.config.BLOCKS) do
+            local r = area.region
+            if chest.x >= r.minX and chest.x <= r.maxX and chest.y >= r.minY and chest.y <= r.maxY then
+                chest_blocks[area.id] = (chest_blocks[area.id] or 0) + 1
+            end
+        end
+        assert(chest.owner == 12 and not chest.registered)
+    end
+    for id = 1, 9 do assert(chest_blocks[id] == 10) end
+    local chest_deaths = {}
+    core.events.on("pve.chest_death", function(info) chest_deaths[#chest_deaths+1] = info end)
+    if check_aggro then
+        local ally = heroes[2].unit
+        local test_slot, other_slot
+        for _, slot in ipairs(normal_slots) do
+            if slot.blockId == 1 then test_slot = slot end
+            if slot.blockId == 2 then other_slot = slot end
+        end
+        local mob, other = test_slot.unit, other_slot.unit
+        local block = test_slot.region
+        assert(mob.acquire == 0 and mob.creep_guard == false and mob.no_guard_position)
+        local function tick_ai()
+            for _ = 1, 2 do frames = frames + 1 step() end
+            assert(#errors == 0, errors[1])
+        end
+        for _ = 1, 10 do api.domain.main.on_kill("elite", 1, 0, mob.x, mob.y) end
+        kill(units[#units])
+        assert(api.domain.main.is_captured(1), "测试需要已占领区域")
+        mob.x, mob.y = block.minX + 200, block.minY + 200
+        hero.x, hero.y = block.maxX - 300, mob.y
+        ally.x, ally.y = other.x, other.y
+        assert(hero.x - mob.x > 1250)
+        mob.reject_attack = true
+        tick_ai()
+        assert(not mob.target and other.target == ally, "相邻区应各自追踪区内英雄")
+        tick_ai()
+        assert(mob.target == hero and mob.attacks == 1, "全区追击应重试失败的命令")
+        tick_ai()
+        assert(mob.attacks == 1, "有效攻击指令不应反复重发")
+        mob.order = nil
+        tick_ai()
+        assert(mob.target == hero and mob.attacks == 2, "原地停下后应重新追击")
+        mob.order = "move"
+        tick_ai()
+        assert(mob.target == hero and mob.attacks == 3, "原生回营命令打断后应重新追击")
+
+        ally.x, ally.y = mob.x + 160, mob.y
+        tick_ai()
+        assert(mob.target == ally and other.order == "move", "同区优先追更近的英雄")
+        hero.x, hero.y = ally.x, ally.y
+        tick_ai()
+        assert(mob.target == hero, "等距时优先较低的玩家编号")
+        hero.x, hero.y = other.x, other.y
+        tick_ai()
+        assert(mob.target == ally and other.target == hero, "跨区后两边都应换目标")
+        hero.x, hero.y = ally.x, ally.y
+        hero.life = 0
+        tick_ai()
+        assert(mob.target == ally, "阵亡英雄不可作为目标")
+        left_players[1] = true
+        tick_ai()
+        assert(not mob.target and mob.order == "move"
+            and mob.move_x == test_slot.homeX and mob.move_y == test_slot.homeY, "区域无人时回出生点")
+        mob.order = nil
+        tick_ai()
+        assert(mob.order == "move", "回位中断后应继续回位")
+        assert(core.lifecycle.finish())
+        result_scope:clear()
+        return
+    end
     if viewer then
         core.events.on("pve.tick", function(clock)
             if clock.tick % 720 == 0 or clock.tick == 12 or clock.tick == 3650 then
@@ -286,8 +412,19 @@ local function run(seed, win, mode, level, stress, viewer, profile)
     local initialArmy, refreshed, dualSkills = {}, 0, 0
     for tick = 1, 7200 do
         frames = tick
+        if tick == 21 then
+            kill(chests[1])
+            killer = heroes[2] and heroes[2].unit
+            for _, trigger in ipairs(deaths) do trigger.action() end
+            killer = nil
+            assert(#chest_deaths == 1 and chest_deaths[1].blockId == 1 and chest_deaths[1].elapsed == 5)
+            assert(not chests[1].reward_event)
+        elseif tick == 33 then
+            kill(chests[2])
+            assert(#chest_deaths == 2 and chest_deaths[2].blockId == 1 and chest_deaths[2].elapsed == 8)
+        end
         if tick == 10 and not stress then
-            kill(units[count+1])
+            kill(normal_slots[1].unit)
             local before = #units
             adventure.grant_relic(0)
             for i = 1, 10 do
@@ -303,6 +440,15 @@ local function run(seed, win, mode, level, stress, viewer, profile)
             for id = 9, stress and 1 or 9, -1 do kill(adventure.get_boss(id)) end
         end
         step()
+        if tick == 59 then
+            assert(#chests == 90)
+        elseif tick == 60 or tick == 72 then
+            local previous = tick == 60 and chests[1] or chests[2]
+            assert(#chests == (tick == 60 and 91 or 92))
+            local chest, region = chests[#chests], api.monster.config.BLOCKS[1].region
+            assert(chest.x >= region.minX and chest.x <= region.maxX and chest.y >= region.minY and chest.y <= region.maxY)
+            assert(chest.x ~= previous.x or chest.y ~= previous.y)
+        end
         if stress and tick == 1439 then
             for _, slot in ipairs(normal_slots) do initialArmy[slot.id] = slot.unit end
             assert(api.monster.main.army_snapshot().refreshed == 0)
@@ -317,6 +463,7 @@ local function run(seed, win, mode, level, stress, viewer, profile)
                         assert(slot.unit == initialArmy[slot.id],"换掉了英雄所在区域的怪物")
                     elseif slot.unit ~= initialArmy[slot.id] then
                         assert(initialArmy[slot.id].life == 0 and slot.tier == 3)
+                        assert_regional_object(slot)
                         replaced = replaced + 1
                     end
                 end
@@ -324,7 +471,8 @@ local function run(seed, win, mode, level, stress, viewer, profile)
             end
         elseif stress and tick == 6480 then
             for _, slot in ipairs(elites) do
-                local base = slot.trait == "veteran" and 125 or 100
+                local hp = JiuDou.config.units[slot.rawcode].HP
+                local base = slot.trait == "veteran" and math.floor(hp*1.25) or hp
                 local expected = math.floor(base * (120 + 9 * slot.tier) / 100 + 0.5)
                 assert(slot.unit.max == expected, "精英应只应用一次阶级增幅，老兵另有 25%")
                 if slot.tier>=8 and slot.trait=="veteran" then
@@ -336,7 +484,11 @@ local function run(seed, win, mode, level, stress, viewer, profile)
             local army=api.monster.main.army_snapshot()
             assert(army.swift>0 and army.heavy>0 and dualSkills>0)
             for _, slot in ipairs(normal_slots) do
-                if slot.trait=="heavy" then assert(slot.unit.max==135, "重甲近战生命应增加 35%") end
+                assert_regional_object(slot)
+                if slot.trait=="heavy" then
+                    local base=JiuDou.config.units[slot.rawcode].HP
+                    assert(slot.unit.max==base+math.floor(base*35/100), "重甲近战生命应增加 35%")
+                end
             end
         end
         if stress then stress_wave(tick) end
@@ -447,6 +599,12 @@ local function run(seed, win, mode, level, stress, viewer, profile)
     result_scope:clear()
     return result, checkpoints
 end
+if ... == "aggro" or ... == nil then
+    run(328732123, false, 1, 1, false, 0, nil, true)
+    run(328732123, false, 2, 10, false, 1, nil, true)
+    print("PASS area aggro: normal and hard, far target after capture, two-player retarget, idle retries and return")
+    if ... == "aggro" then return end
+end
 if ... == "roster" then
     for idx,profile in ipairs({
         {code="H0N0",name="后羿",primary="agility",raw="A0N1",radius=46},
@@ -463,8 +621,10 @@ if ... == "coop" then
     -- 两次独立重建 Lua 状态，只切换本地视角。不能代替客户端联网验收。
     for index, seed in ipairs({328732123, 107, 109}) do
         local win = index ~= 2
-        local _, left = run(seed, win, 1, 1, false, 0)
-        local _, right = run(seed, win, 1, 1, false, 1)
+        local mode, level = 1, 1
+        if index == 3 then mode, level = 2, 10 end
+        local _, left = run(seed, win, mode, level, false, 0)
+        local _, right = run(seed, win, mode, level, false, 1)
         assert(#left == 12 and #left == #right)
         for i, line in ipairs(left) do
             assert(right[i] == line, "seed=" .. seed .. " sample=" .. i .. " " .. line .. " vs " .. right[i])

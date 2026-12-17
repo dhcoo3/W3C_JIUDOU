@@ -1,11 +1,7 @@
 --- 账号修行只用开局同步的存档。显示与英雄投影共用同一套整数基点规则。
 local M = {}
 local AWARD, PER_LEVEL, MAX_LEVEL = 60, 100, 10
-local ITEM_STEPS = {6, 12, 18, 24, 36}
-local BOND_STEPS = {4, 8, 12, 20, 28}
-
-M.ITEM_STEPS, M.BOND_STEPS, M.PER_LEVEL = ITEM_STEPS, BOND_STEPS, PER_LEVEL
-M.DAMAGE_BP, M.LIFE_BP, M.STEP_BP = 20, 30, 20
+M.PER_LEVEL, M.DAMAGE_BP, M.LIFE_BP = PER_LEVEL, 20, 30
 
 function M.xp_for_wins(wins)
     return math.min(MAX_LEVEL * PER_LEVEL, wins * AWARD)
@@ -15,49 +11,52 @@ local function level(xp)
     return math.min(MAX_LEVEL, math.floor(xp / PER_LEVEL))
 end
 
-local function tiers(value, steps)
-    local total = 0
-    for _, threshold in ipairs(steps) do
-        if value < threshold then break end
-        total = total + M.STEP_BP
+-- 只使用开局同步快照。两类图鉴分别校验，可用的一类独立生效。
+local function collection(profile)
+    local stats, power, counts = {}, 0, {}
+    for _,kind in ipairs({"equipment","relic"}) do
+        local record = profile[kind]
+        if record then
+            local bonus, levels, count = JiuDou.gameplay.meta.items.bonus(kind, record.xp)
+            for key,value in pairs(bonus) do stats[key] = (stats[key] or 0) + value end
+            counts[kind] = count
+            power = power + levels * JiuDou.gameplay.meta.items.POWER
+        end
     end
-    return total
+    return stats,power,counts
 end
 
-function M.collection_bonus(book)
-    return tiers(book.groups, BOND_STEPS), tiers(book.count, ITEM_STEPS)
-end
-
--- 收藏分只用于展示，永久战力只统计实际生效的直伤和生命基点。
-function M.describe(profile, book)
+function M.describe(profile)
     local account = profile.account
     local xp = account and account.xp or 0
     local lv = level(xp)
     local progress = lv == MAX_LEVEL and PER_LEVEL or xp % PER_LEVEL
     local damage, life = lv * M.DAMAGE_BP, lv * M.LIFE_BP
-    local relicDamage, relicLife = 0, 0
-    if book then relicDamage, relicLife = M.collection_bonus(book) end
-    local points = profile.heroes and profile.heroes.points
-    local heroDamage, heroLife = 0, 0
-    if points then heroDamage, heroLife = JiuDou.gameplay.meta.heroes.bonus(points) end
-    -- 只取开局各端一致的成就位图，与修行、两类图鉴共用永久层。
-    local achDamage, achLife, count = 0, 0, 0
-    if profile.achievements ~= nil then
-        achDamage, achLife, count = JiuDou.gameplay.meta.achievements.bonus(profile.achievements)
+    local collectionStats, collectionPower, counts = collection(profile)
+    local xpBook = profile.heroes and profile.heroes.xp
+    local heroStats, heroLevels, heroPower = {}, 0, 0
+    if xpBook then
+        local heroes = JiuDou.gameplay.meta.heroes
+        heroStats, heroLevels = heroes.bonus(xpBook)
+        heroPower = heroLevels * heroes.POWER
     end
-    local totalDamage = math.min(1200, damage + relicDamage + heroDamage + achDamage)
-    local totalLife = math.min(1300, life + relicLife + heroLife + achLife)
+    local achStats, count, achPower = {}, 0, 0
+    if profile.achievements ~= nil then
+        achStats, count, achPower = JiuDou.gameplay.meta.achievements.bonus(profile.achievements)
+    end
     return {
         level = lv, maxLevel = MAX_LEVEL, xp = xp, wins = account and account.wins or 0,
         progress = progress, need = PER_LEVEL - progress, award = AWARD,
-        damageBp = damage, lifeBp = life, relicDamageBp = relicDamage, relicLifeBp = relicLife,
-        heroes = profile.heroes, heroDamageBp = heroDamage, heroLifeBp = heroLife,
+        damageBp = damage, lifeBp = life,
+        heroes = profile.heroes, heroStats = heroStats, heroLevels = heroLevels, heroPower = heroPower,
         achievements = profile.achievements, achievementCount = count,
-        achievementDamageBp = achDamage, achievementLifeBp = achLife,
-        totalDamageBp = totalDamage, totalLifeBp = totalLife, power = totalDamage + totalLife,
-        collectionScore = book and book.power or 0, itemCount = book and book.count or 0,
-        bondCount = book and book.groups or 0, mode = profile.mode, available = account ~= nil,
-        bookAvailable = book ~= nil, cleared = profile.cleared,
+        achievementStats = achStats, achievementPower = achPower,
+        equipment = profile.equipment, relic = profile.relic,
+        equipmentCount = counts.equipment, relicCount = counts.relic,
+        collectionStats = collectionStats, collectionPower = collectionPower,
+        totalDamageBp = damage, totalLifeBp = life,
+        power = damage + life + heroPower + collectionPower + achPower,
+        mode = profile.mode, available = account ~= nil, cleared = profile.cleared,
         canSaveAccount = profile.canSaveAccount == true and not profile.disabled and account ~= nil,
     }
 end
@@ -65,13 +64,28 @@ end
 function M.view(id)
     local archive = JiuDou.platform.archive
     if not archive then return M.describe({mode = "offline"}) end
-    return M.describe(archive.get_profile(id), archive.relics(id))
+    return M.describe(archive.get_profile(id))
+end
+
+local function project(stats, hero, key, active, values)
+    if active then
+        if not stats.set_source(hero.unit, key, values) then
+            print("JD_META projection failed source=" .. key .. " player=" .. hero.playerId)
+        end
+    elseif stats.get_source and stats.get_source(hero.unit, key) then
+        stats.clear_source(hero.unit, key)
+    end
 end
 
 function M.apply(heroes)
+    local stats = JiuDou.gameplay.hero.stats
     for _, hero in ipairs(heroes) do
         local v = M.view(hero.playerId)
-        if v.power > 0 and not JiuDou.gameplay.hero.stats.set_permanent(hero.unit, v.totalDamageBp, v.totalLifeBp) then
+        project(stats, hero, "meta.mastery", v.heroPower > 0, v.heroStats)
+        project(stats, hero, "meta.collection", v.collectionPower > 0, v.collectionStats)
+        project(stats, hero, "meta.achievement", v.achievementCount > 0, v.achievementStats)
+        if (v.totalDamageBp + v.totalLifeBp > 0 or stats.get_permanent_damage_bp and stats.get_permanent_damage_bp(hero.unit) > 0)
+            and not stats.set_permanent(hero.unit, v.totalDamageBp, v.totalLifeBp) then
             print("JD_META projection failed player=" .. hero.playerId)
         end
     end

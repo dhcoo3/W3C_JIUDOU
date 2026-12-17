@@ -21,12 +21,25 @@ local module = {}
 ---@field cooldown string 冷却或被动文案
 ---@type table<string, HeroAbilityPresentation>
 local presentation_by_rawcode = {
+    A0Z1 = {damage="双轮往返，落点持续伤害并点火", range="点地 550，落点半径 180"},
+    A0Z2 = {damage="双轮伤敌或绫击引爆回血", range="自身", cooldown="每 3 秒至多一次"},
+    A0Z3 = {damage="直线击退杂兵，打中落地双轮即爆", range="长 650，宽 170，爆炸半径 220"},
+    A0Z4 = {damage="自身爆轮，点火敌人连爆两轮", range="爆轮半径 250，引爆距离 650"},
+    A0L1 = {damage="主雷连跳邻敌", range="索敌 600，跳距 220", cooldown="每 2 秒，每次耗魔 5"},
+    A0L2 = {damage="追击最后一个中雷目标", range="沿用本轮落雷", cooldown="命中后 0.4 秒"},
+    A0L3 = {damage="宣雷标记 4 秒，主动震击并引导主雷", range="单敌 600，杂兵溅射 140"},
+    A0L4 = {damage="落雷 4 轮，每轮最多 20 敌", range="以施法时自身位置为圆心，半径 660"},
+    A0C1 = {damage="每三枪追加重弹", range="普攻目标", cooldown="每第三枪"},
+    A0C2 = {damage="强化重弹后的两枪", range="普攻目标", cooldown="随重弹触发"},
+    A0C3 = {damage="点射锁靶 4 秒，推进一枪并强化同靶重弹", range="单敌 600"},
+    A0C4 = {damage="主动发射单体破城弹", range="单敌 700"},
+    A0M2 = {damage="布置机枢，至多两座"},
     A0W1 = {range = "325", cooldown = "9 / 8 / 7 秒"},
     A0W2 = {damage = "由 Lua 结算", range = "突进 700；落点 250", cooldown = "16 / 14 / 12 秒"},
     A0W3 = {damage = "无直接伤害", range = "自身", cooldown = "被动"},
     A0W4 = {damage = "召唤伤害由 Lua 结算", range = "自身", cooldown = "被动"},
     A0N1 = {range = "900；飞行扫掠半径 100", cooldown = "12 / 11 / 10 秒"},
-    A0N2 = {range = "750；每箭弹射 350", cooldown = "9 / 8 / 7 秒"},
+    A0N2 = {range = "以自身为中心，索敌半径 750", cooldown = "9 / 8 / 7 秒"},
     A0N3 = {damage = "日痕爆发由 Lua 结算", range = "日痕爆发范围 180", cooldown = "被动"},
     A0N4 = {damage = "普通箭与第九箭伤害由 Lua 结算", range = "落点半径 360", cooldown = "70 / 60 / 50 秒"},
     A0B1 = {range = "250", cooldown = "10 / 9 / 8 秒"},
@@ -35,11 +48,11 @@ local presentation_by_rawcode = {
     A0B4 = {damage = "反击伤害由 Lua 结算", range = "自身", cooldown = "被动"},
     A0E1 = {damage = "按主属性结算；自身施放时恢复生命", range = "单体；肉鸽可弹射", cooldown = "8 / 7 / 6 秒"},
     A0E2 = {damage = "冰龙卷每 0.5 秒结算；冰箭由 Lua 结算", range = "区域 300；施法距离 700", cooldown = "14 / 12 / 10 秒"},
-    A0E3 = {damage = "满 5 层后强化下一次普攻", range = "自身普攻", cooldown = "被动"},
-    A0E4 = {damage = "食尸鬼伤害与献祭治疗由 Lua 结算", range = "区域召唤；再次按 R 献祭", cooldown = "45 / 40 秒；耗魔 120 / 150"},
+    A0E3 = {damage = "满 5 层后强化下一次普攻", range = "以受击目标为中心溅射", cooldown = "被动"},
+    A0E4 = {damage = "食尸鬼伤害与献祭治疗由 Lua 结算", range = "区域召唤；再次按 R 献祭", cooldown = "35 / 30 秒；耗魔 120 / 150"},
 }
 
-local ATTRIBUTE_LABELS = {strength = "力量", agility = "敏捷", intelligence = "智力"}
+local ATTRIBUTE_LABELS = {strength = "力量", agility = "敏捷", intelligence = "智力", attack = "攻击力"}
 
 local function format_multiplier(value)
     value = math.max(0, math.floor(tonumber(value) or 0))
@@ -68,6 +81,10 @@ local function formula_damage(rawcode)
             end
             if runtime.summonDamageAttribute and runtime.summonDamageMultiplierTenth then
                 return "猴兵每次攻击：" .. format_multiplier(runtime.summonDamageMultiplierTenth)
+                    .. "×" .. (ATTRIBUTE_LABELS[runtime.summonDamageAttribute] or "主属性")
+            end
+            if runtime.summonDamageAttribute and runtime.summonDamageMultiplierHundredth then
+                return "食尸鬼每次攻击：" .. string.format("%g", runtime.summonDamageMultiplierHundredth / 100)
                     .. "×" .. (ATTRIBUTE_LABELS[runtime.summonDamageAttribute] or "主属性")
             end
         end

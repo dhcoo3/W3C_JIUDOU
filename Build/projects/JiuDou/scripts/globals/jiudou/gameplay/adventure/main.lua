@@ -14,6 +14,22 @@ local module = {}
 local PREFIX = "JD_Adventure"
 local game
 
+-- 和 bonus_tick 使用同一局内时钟。仅供本地 HUD 读取，不创建或刷新状态。
+function module.hud_status(hero)
+    if not game then return end
+    local state = game.byHero[hero]
+    local _, stage, remaining = powers.streak_status(state, game.now)
+    return state, game.now, stage, remaining
+end
+
+local function update_streak_hud(player_id)
+    if not game.streakHud then return end
+    local viewer = jass.GetPlayerId(jass.GetLocalPlayer())
+    if player_id == nil or player_id == viewer then
+        game.streakHud:update(powers.streak_status(game.byId[viewer], game.now))
+    end
+end
+
 --- 只读导航。追宝目标会移动，点击时取存活单位的最新位置。
 ---@return number|nil, number|nil
 function module.get_quest_target()
@@ -29,6 +45,12 @@ end
 ---@return table
 function module.result(id)
     return powers.result(game and game.byId[id])
+end
+
+-- 本局拾取者的去重记录，供图鉴只读显示和主线结算冻结。
+function module.collected(id)
+    local state = game and game.byId[id]
+    return state and state.collected
 end
 
 ---@param id integer
@@ -64,6 +86,7 @@ function module.on_kill(info)
         if info.kind == "elite" then relics.kill(state, info, game.now) end
         powers.kill(game, state, info)
         challenge.kill(game, info)
+        update_streak_hud(info.playerId)
     end
 end
 
@@ -77,14 +100,13 @@ end
 -- 由伤害层统一结算，避免触发伤害再次递归触发遗物。
 function module.damage_bonus(hero, boss, origin)
     local s=game and game.byHero[hero]
-    if not s then return 0,0 end
+    if not s then return 0 end
     local extra=0
     if boss and s.collected[27] then extra=s.bonds[17] and 10 or 4 end
     if s.collected[29] and (origin=="skill.A0W4" or origin=="skill.A0W2.clone" or origin=="skill.A0E4") then
         extra=extra+12
     end
-    local count=#s.relics
-    return extra, count==36 and 20 or count>=30 and 10 or 0
+    return extra
 end
 
 local function busy(state)
@@ -163,7 +185,10 @@ function module.freeze()
     relics.stop(game.ground)
     for _, player in ipairs(game.players) do
         player.attacks, player.rarePending = {}, nil
+        powers.clear_streak(player)
     end
+    if game.streakHud then game.streakHud:stop() end
+    game.streakHud = nil
     for id = 1, 9 do disaster.remove(game, id) end
     disaster.stop()
     field.cleanup(math.huge)
@@ -176,7 +201,6 @@ function module.bonus_tick(elapsed)
     field.set_time(elapsed)
     for _, player in ipairs(game.players) do
         powers.tick(player, elapsed)
-        if elapsed > player.expires or not field.alive(player.hero) then player.streak = 0 end
     end
     field.cleanup(elapsed)
 end
@@ -224,11 +248,30 @@ function module.start(selection, heroes, seed)
     end)
     local guard = core.events.on("combat.damage", disaster.guard, 110)
     local listener = core.events.on("combat.damage", function(report) powers.damage(game, report) end)
+    local death = core.events.on("pve.hero_death", function(info)
+        local state = game.byId[info.playerId]
+        if state then
+            powers.clear_streak(state)
+            update_streak_hud(info.playerId)
+        end
+    end)
     scope:own(function()
         core.events.off(spawned)
         core.events.off(guard)
         core.events.off(listener)
+        core.events.off(death)
     end)
+    if UIKit then
+        local hud = UIKit("jiudou_streak")
+        if hud and hud.start then
+            local ok, ready = pcall(hud.start, hud, config.SETTINGS.schedulerIntervalSeconds)
+            if ok and ready then
+                game.streakHud = hud
+            elseif not ok then
+                print("连杀面板创建失败 " .. tostring(ready))
+            end
+        end
+    end
     local connected = register_inputs(scope)
     local ok, err = pcall(panel.start, function(revision, action, index)
         if not game then return end
@@ -263,9 +306,9 @@ function module.tick(tick, elapsed)
     relics.tick(game.ground, elapsed)
     for _, state in ipairs(game.players) do
         powers.tick(state, elapsed)
-        if elapsed > state.expires or not field.alive(state.hero) then state.streak = 0 end
     end
     field.cleanup(elapsed)
+    update_streak_hud()
     local viewer = game.byId[jass.GetPlayerId(jass.GetLocalPlayer())]
     if viewer then panel.update(viewer, game.quest, busy(viewer) or not field.alive(viewer.hero), elapsed, game.live) end
 end

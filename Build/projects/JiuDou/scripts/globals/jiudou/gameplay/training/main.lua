@@ -92,7 +92,9 @@ local function on_unit_death()
     slot.unit = nil
     local killer = jass.GetKillingUnit()
     if killer and jass.GetOwningPlayer(killer) == jass.Player(player_id) then
-        JiuDou.core.events.emit("training.dummy_death", {playerId = player_id, rawcode = EXPERIENCE_RAWCODE})
+        JiuDou.core.events.emit("training.dummy_death", {
+            playerId = player_id, rawcode = EXPERIENCE_RAWCODE, lumberReward = 1,
+        })
     end
     JiuDou.module("gameplay.combat.damage").unregister_target(unit_handle)
     damage_numbers.unregister_recovery_target(unit_handle)

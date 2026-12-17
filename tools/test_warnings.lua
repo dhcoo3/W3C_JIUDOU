@@ -1,4 +1,4 @@
--- 用实际的预警调度和命中计算检查 6 枚箭、圆环边界、反制与取消。
+-- 用实际的预警调度和命中计算检查冲锋轮廓、圆环边界、反制与取消。
 local root="Build/projects/JiuDou/scripts/globals/jiudou/"
 local function noop() end
 local active, hits, angles = 0,0,0
@@ -43,11 +43,16 @@ dofile(root.."core/00_namespace.lua")
 dofile(root.."platform/effect.lua")
 JiuDou.publish("gameplay.combat.damage",{deal=function(_,_,amount) hits=hits+amount end,register_target=noop})
 local affixes=dofile(root.."../config/boss_affixes.lua").affixes
+dofile(root.."../config/units.lua")
 local ordered={}
 for i=1,9 do ordered[i]=affixes["B"..i] end
 JiuDou.publish("gameplay.monster.config",{
     BOSS_AFFIXES=ordered,
     get_variant_rawcode=function(rawcode) return rawcode end,
+    create_variant_unit=function(owner, rawcode, x, y, facing)
+        local a,b,c,d=rawcode:byte(1,4)
+        return j.CreateUnit(owner,((a*256+b)*256+c)*256+d,x,y,facing)
+    end,
     get_tier_units=function() return {normalMeleeRawcode="n000"} end,
 })
 local field=dofile(root.."gameplay/adventure/field.lua")
@@ -183,7 +188,9 @@ finish(g,5)
 
 -- 一次反制只消除一处危险区，不能吞掉第二轮霜袭。
 g=cast(9)
-assert(#g.zones==2 and active==7 and tags==1)
+assert(#g.zones==2 and active==7 and tags==2)
+assert(g.zones[1].label.text:find("1. 冲锋 1.75秒",1,true))
+assert(g.zones[2].label.text:find("2. 霜袭 3秒",1,true))
 assert(messages[1]:find("向左躲") and messages[1]:find("霜圈"))
 g.counter=true
 tick(g,1.75)
@@ -232,6 +239,75 @@ disaster.victory(g,g.bosses[9])
 assert(messages[1]:find("2 区") and #messages==1)
 finish(g,9)
 print("PASS: 9 arrivals, directional and local cues, marks, shield windows, two seals and failed spawn")
+
+g=scenario(9)
+g.bosses[9].phase,g.bosses[9].enraged=3,true
+tick(g,0)
+for index,spec in ipairs({{1.75,"熔岩"},{2.25,"熔岩"},{3.25,"落锤"}}) do
+    local zone=g.zones[index]
+    assert(zone.sequence==index and zone.due==spec[1])
+    assert(zone.markers[1].handle.model==field.fx.warningRing)
+    assert(zone.label.text:find(index..". "..spec[2],1,true))
+end
+finish(g,9)
+
+-- 轮廓模型的中心、缩放和转向由真实渲染入口计算。还原线段端点检查边界。
+japi={Z=function() return 0 end}
+J.Japi.EXEffectMatScale=function(fx,x) fx.length=x*128-4 end
+J.Japi.EXEffectMatRotateY=function(fx,angle) fx.pitch=angle end
+J.Japi.DzSetEffectPos=function(fx,x,y,z) fx.x,fx.y,fx.z=x,y,z end
+local function edges(markers, visit)
+    for _, marker in ipairs(markers) do
+        local m=marker.handle
+        assert(m.model=="war3mapModel\\jdv_warning_edge.mdx" and m.z==12)
+        local angle=math.rad(m.angle)
+        local dx,dy=m.length*math.cos(angle)/2,m.length*math.sin(angle)/2
+        visit(m.x-dx,m.y-dy)
+        visit(m.x+dx,m.y+dy)
+    end
+end
+local function extrema(value,limit) return math.abs(value-limit)<0.0001 end
+g=cast(1)
+local line=g.zones[1]
+assert(#line.markers>6)
+local front,back=false,false
+edges(line.markers,function(x,y)
+    local nearest=math.huge
+    for _,point in ipairs(line.points) do
+        nearest=math.min(nearest,math.sqrt((point[1]-x)^2+(point[2]-y)^2))
+    end
+    assert(extrema(nearest,line.radius),"outline endpoint off the union boundary")
+    front=front or extrema(y,350+145)
+    back=back or extrema(y,-525-145)
+end)
+assert(front and back)
+g.counter=true
+tick(g,1.75)
+assert(active==0 and #g.zones==0)
+finish(g,1)
+field.set_time(0)
+local fan=assert(field.sector_outline(0,0,math.pi/2,math.pi/4,650,1.5))
+local left,right,tip=false,false,false
+edges(fan,function(x,y)
+    assert(y>=-0.0001 and y+0.0001>=math.abs(x))
+    assert(extrema(math.sqrt(x*x+y*y),650) or extrema(math.abs(x),y))
+    left=left or x<0 and extrema(-x,y)
+    right=right or x>0 and extrema(x,y)
+    tip=tip or extrema(y,650)
+end)
+assert(left and right and tip)
+field.cleanup(1.49)
+assert(active==#fan)
+field.cleanup(1.5)
+assert(active==0)
+japi.Z=function(x,y) return x/10+y/5 end
+field.set_time(0)
+fan=assert(field.sector_outline(0,0,0,math.pi/4,650,1.5))
+local slope=fan[1].handle
+assert(slope.pitch and extrema(slope.z,japi.Z(slope.x,slope.y)+12))
+field.cleanup(math.huge)
+assert(active==0)
+print("PASS: union boundary, fan sides and arc, terrain pitch, ordered combos and marker cleanup")
 
 dofile(root.."gameplay/adventure/forest.lua")
 for session=1,2 do

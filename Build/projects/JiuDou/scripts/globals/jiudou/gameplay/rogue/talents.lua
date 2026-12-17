@@ -50,6 +50,9 @@ local paths = {
             {"bolt_open", "寒潮先至", "主龙卷出现时立即追射 3 支冰箭，消散时仍会追射。", {1}}},
     },
 }
+for hero, routes in pairs(JiuDou.module("gameplay.rogue.skills.trial_paths")) do
+    paths[hero] = routes
+end
 local module = {paths = paths, effects = {}}
 for hero, routes in pairs(paths) do
     for branch, path in ipairs(routes) do
@@ -64,7 +67,8 @@ for hero, routes in pairs(paths) do
             module.effects[id] = {
                 effectId = id, hero = hero, skill = path[2], branch = branch,
                 type = "Skill", operation = "add", name = name, description = desc,
-                icon = "war3mapImage\\selectHero\\skills\\" .. path[2]:lower() .. ".blp",
+                icon = (JiuDou.config.abilities and JiuDou.config.abilities[path[2]] or {}).Art
+                    or "war3mapImage\\selectHero\\skills\\" .. path[2]:lower() .. ".blp",
                 modifierKey = key, values = values, maxLevel = #values,
                 rare = #values == 1, weight = #values == 1 and 24 or 100,
             }

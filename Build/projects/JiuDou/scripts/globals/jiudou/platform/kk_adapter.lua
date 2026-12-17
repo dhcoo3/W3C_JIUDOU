@@ -35,8 +35,10 @@ function M.write(id, key, value)
     elseif key == "JT1ACH" then
         if (codec.decode_achievements(value) or 0) == 0 then return false end
     elseif schema.hero_index(key) then
-        if not codec.decode_hero(schema.hero_index(key), value) then return false end
-    elseif #value ~= 16 or not value:match("^%x+$") then
+        if value:sub(1,2)~="21" or not codec.decode_hero(schema.hero_index(key), value) then return false end
+    elseif key == "JT1EQP" or key == "JT1RXP" then
+        if not codec.decode_items(key == "JT1EQP" and "equipment" or "relic", value) then return false end
+    else
         return false
     end
     local player = J.Common.Player(id)

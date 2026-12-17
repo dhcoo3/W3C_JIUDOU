@@ -64,7 +64,6 @@ end
 ---@class MonsterSettings
 ---@field normalCountPerBlock integer 每个地图区域维持的普通怪数量
 ---@field normalRespawnSeconds number 普通怪死亡后的补充等待秒数
----@field capturedAggroRadius number 普通 1 已占区域的普通怪主动索敌半径
 ---@field eliteRespawnSeconds number 精英死亡后的复活等待秒数
 ---@field bossSpawnIntervalSeconds number 相邻 Boss 的生成间隔秒数
 ---@field bossMinimapPingSeconds number Boss 出现时小地图提示持续秒数
@@ -84,7 +83,6 @@ end
 module.SETTINGS = {
     normalCountPerBlock = 50,
     normalRespawnSeconds = 2.0,
-    capturedAggroRadius = 1250,
     eliteRespawnSeconds = 20.0,
     bossSpawnIntervalSeconds = 180,
     bossMinimapPingSeconds = 5.0,
@@ -414,6 +412,41 @@ function module.get_variant_rawcode(rawcode, current_difficulty)
     local variants = variants_by_base[base_rawcode]
     if variants == nil then return nil end
     return variants[string.format("%d:%d", selected.modeId, selected.level)]
+end
+
+--- 获取逻辑变体真正用于创建实体的物编编号。
+function module.get_spawn_rawcode(rawcode)
+    local row = units[rawcode]
+    return row and row.spawnRawcode or rawcode
+end
+
+local function apply_spawn_stats(unit, row, base, stats)
+    local health = stats and stats.HP or row.HP
+    local attack = (stats and stats.dmgplus1 or row.dmgplus1) - base.dmgplus1
+    local armor = ((stats and stats.def or row.def) - base.def) * 10
+    if health == base.HP and attack == 0 and armor == 0 then return true end
+    local projector = JiuDou.module("gameplay.hero.attribute.native_projector")
+    local abilities = JiuDou.config.equipment.statAbilities
+    return (health == base.HP or projector.apply_life_projection(unit, abilities, health - base.HP, 0, base.HP))
+        and projector.apply_initial_signed_projection(unit, abilities.attack, abilities.attackDecrease, attack)
+        and projector.apply_initial_signed_projection(unit, abilities.armor, abilities.armorDecrease, armor)
+end
+
+--- 通过逻辑变体创建单位。子玩法可传入最终出生属性，避免重复投影同一属性。
+function module.create_variant_unit(owner, rawcode, x, y, facing, stats, object_rawcode)
+    local row = units[rawcode]
+    local spawn_rawcode = object_rawcode or module.get_spawn_rawcode(rawcode)
+    if type(spawn_rawcode) ~= "string" or #spawn_rawcode ~= 4 then return nil end
+    local jass = J.Common
+    local a, b, c, d = spawn_rawcode:byte(1, 4)
+    local unit = jass.CreateUnit(owner, ((a * 256 + b) * 256 + c) * 256 + d, x, y, facing)
+    if not unit or unit == 0 then return nil end
+    if not stats and spawn_rawcode == rawcode then return unit end
+    local ok, applied = pcall(apply_spawn_stats, unit, row, units[spawn_rawcode], stats)
+    if ok and applied then return unit end
+    jass.RemoveUnit(unit)
+    print("PVE 怪物出生属性投影失败：" .. rawcode .. " / " .. tostring(applied))
+    return nil
 end
 
 --- 获取指定存活 Boss 对应的天灾词缀。

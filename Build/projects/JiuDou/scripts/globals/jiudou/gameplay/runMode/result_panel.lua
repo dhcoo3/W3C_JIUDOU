@@ -112,19 +112,18 @@ local function receipt(data, row)
         "拾取 " .. (row.pickups or 0) .. "次  重复 " .. (row.duplicateRelics or 0) .. "次",
         (modes[r.mode] or "未启用") .. "  " .. (data.outcome ~= "WIN" and "主线未通关" or r.reason or "无结算记录"),
     }
-    if qualified and r.heroStatus then
+    if qualified and r.mode=="test" then
         lines[1] = tabs[3] .. "  " .. (modes[r.mode] or "")
         lines[2] = "遗物" .. (row.relicCount or 0) .. " 羁绊" .. (row.bondCount or 0)
             .. " 拾取" .. (row.pickups or 0) .. " 重复" .. (row.duplicateRelics or 0)
-        lines[3], lines[4] = r.reason .. "  " .. (row.specialization or ""), nil
+        lines[3], lines[4] = nil, nil
     end
     if not qualified then
         lines[#lines + 1] = "本局不计入局外进度"
     else
         local progress = r.progressStatus or "进度未提交"
-        local book = r.bookStatus or "图鉴未提交"
         local sent = r.mode == "test" and r.progressSubmitted
-        local recorded = r.mode == "test" and r.bookSubmitted
+        local recorded = r.equipmentSubmitted or r.relicSubmitted
         if sent and r.before and r.after then
             progress = progress .. "  " .. r.before .. "→" .. r.after .. "关"
         elseif r.before ~= nil then
@@ -141,14 +140,12 @@ local function receipt(data, row)
                 lines[#lines + 1] = r.accountStatus
             end
         end
-        if not (recorded and r.addedItems and r.addedBonds) then lines[#lines + 1] = book end
-        if recorded and r.addedItems and r.addedBonds then
-            lines[#lines + 1] = "预计遗物 +" .. r.addedItems .. "  羁绊 +" .. r.addedBonds
+        if r.equipmentStatus then lines[#lines+1] = r.equipmentStatus end
+        if r.relicStatus then lines[#lines+1] = r.relicStatus end
+        if r.heroBookStatus then
+            lines[#lines+1] = r.heroBookStatus
         end
-        if r.heroStatus then
-            lines[#lines+1] = r.heroStatus .. "  " .. r.heroBookStatus
-        end
-        if sent or recorded or r.accountSubmitted or r.heroSubmitted or r.heroBookSubmitted then lines[#lines + 1] = "预计变更，下局读取时核验" end
+        if sent or recorded or r.accountSubmitted or r.heroBookSubmitted then lines[#lines + 1] = "预计变更，下局读取时核验" end
     end
     if qualified and r.mode=="test" and r.achievementStatus then
         lines[1]=lines[1] .. "  " .. (r.achievementSubmitted and ("成就+" .. (r.achievementAdded or 0))
@@ -170,15 +167,26 @@ local function achievements(data,row)
         if r.achievementSubmitted==false then lines[3]="提交结果请在下局核实" end
     else
         lines[2]="已提交 " .. (r.achievementAdded or 0) .. " 项，下局读回生效"
-        lines[3]=string.format("直伤 +%.2f%%  生命 +%.2f%%",
-            (r.achievementDamageGain or 0)/100,(r.achievementLifeGain or 0)/100)
-        -- 每项成就四个汉字，每行三项，十二项同时补记也不截断。
         local names={}
         for name in ((r.achievementNames or "") .. "、"):gmatch("(.-)、") do
             if name~="" then names[#names+1]=name end
         end
-        for first=1,math.min(12,#names),3 do
-            lines[#lines+1]=table.concat(names,"、",first,math.min(first+2,#names))
+        local rules=JiuDou.gameplay.meta.achievements
+        local details,power={},0
+        for i,def in ipairs(rules.list) do
+            if rules.has(r.achievementAfter,i) and not rules.has(r.achievementBefore,i) then
+                power=power+def.power
+                details[#details+1]=def.name.."  "..rules.format(def.stat,def.value)
+            end
+        end
+        -- 为双王追加失败保留一行。多项同时达成时列全名称，单项属性可在成就页查看。
+        if #details==#names and #names<=5 then
+            for _,line in ipairs(details) do lines[#lines+1]=line end
+        else
+            lines[#lines+1]="战力 +"..power.."  详见存档成就页"
+            for first=1,math.min(12,#names),3 do
+                lines[#lines+1]=table.concat(names,"、",first,math.min(first+2,#names))
+            end
         end
     end
     if r.dualSubmitted==false then lines[#lines+1]="双王追加未确认，下局核实" end
@@ -200,9 +208,7 @@ local function challenges(data,row)
     lines[5]="活动档  "..(row.eventStatus or "无新增回执")
     local count=row.eventCount and ("本期 "..row.eventCount.."/9") or "本期 —"
     if r.eventAccepted then
-        local gain=r.eventBookSubmitted==false and "图鉴待补记"
-            or row.eventGain==0 and r.eventPoints==5 and "图鉴已满" or ("图鉴 +"..(row.eventGain or 0))
-        lines[6]=count.."  "..gain
+        lines[6]=count
         lines[7]=row.eventUnlock and ("新获 "..row.eventUnlock.."  下局展示") or "本局无新增外观"
     else
         lines[6]=count

@@ -1,5 +1,4 @@
---- 中立敌对怪物死亡后的房主权威装备掉落。
---- 掉落结果先同步完整实例，再由所有客户端在相同坐标创建相同道具。
+--- 精英和首领使用房主掉落结果，宝箱使用同步死亡事件和对局种子直接生成。
 local jass = J.Common
 local units = JiuDou.config.units
 local generator = JiuDou.module("gameplay.equipment.generator")
@@ -17,6 +16,31 @@ local drop_sequence = 0
 local processed_uids = {}
 local marks = {}
 local MAX_MARKS = 8
+local chest_sequence = 0
+local chest_loot = {}
+local MAX_CHEST_LOOT_PER_BLOCK, LOW_CHEST_LOOT_SECONDS = 10, 90
+
+local function remove_chest_loot(index)
+    local entry = table.remove(chest_loot, index)
+    instance.unbind_item(entry.item)
+    jass.RemoveItem(entry.item)
+end
+
+local function clean_chest_loot(elapsed, all)
+    for i = #chest_loot, 1, -1 do
+        local entry = chest_loot[i]
+        if instance.get_by_item(entry.item) ~= entry.equipment then
+            table.remove(chest_loot, i)
+        elseif jass.GetItemTypeId and jass.GetItemTypeId(entry.item) == 0 then
+            instance.unbind_item(entry.item)
+            table.remove(chest_loot, i)
+        elseif entry.equipment.pickedUp or (jass.IsItemOwned and jass.IsItemOwned(entry.item)) then
+            table.remove(chest_loot, i)
+        elseif all or (entry.expires and elapsed >= entry.expires) then
+            remove_chest_loot(i)
+        end
+    end
+end
 
 -- 只标记已同步且实际落地的高阶装备。战场时钟负责到期，拾取或合成时提前回收。
 local function clear_marks(all)
@@ -79,10 +103,9 @@ local function find_rule(unit_rawcode, kind)
         or rule.levelMin < 1 or rule.levelMax < rule.levelMin or rule.maxDrops < 1 then
         return nil, nil
     end
-    -- 独立 QA 对照只抬高后期普通、精英的保底阶数，不改概率、次数或首领。
-    if late_comparison and integer(unit.tier, 0) >= 7 then
-        if kind == "normal" then rule.levelMin, rule.levelMax = 2, 2 end
-        if kind == "elite" then rule.levelMin, rule.levelMax = 3, 4 end
+    -- 独立 QA 对照只抬高后期精英的保底阶数。
+    if late_comparison and kind == "elite" and integer(unit.tier, 0) >= 7 then
+        rule.levelMin, rule.levelMax = 3, 4
     end
     return rule, "DROP_" .. unit_rawcode
 end
@@ -106,6 +129,21 @@ local function encode_result(drop_id, equipment, x, y)
     }, "|")
 end
 
+local function place_equipment(equipment, x, y)
+    local item_id = rawcode_to_id(equipment.rawcode)
+    if item_id == nil or type(jass.CreateItem) ~= "function" then
+        print("装备掉落创建失败：物品 Rawcode 无效")
+        return nil
+    end
+    local item = jass.CreateItem(item_id, x, y)
+    if not item or item == 0 then
+        print("装备掉落创建失败：CreateItem 返回空")
+        return nil
+    end
+    instance.bind_item(item, equipment)
+    return item
+end
+
 local function create_result(parts)
     if #parts ~= 18 or parts[2] ~= "3" then
         print("装备掉落结果字段数量错误")
@@ -119,16 +157,6 @@ local function create_result(parts)
     if level < 1 or level > 5 or not instance.matches_template(parts[5], parts[6], level) then
         return
     end
-    local item_id = rawcode_to_id(parts[5])
-    if item_id == nil or type(jass.CreateItem) ~= "function" then
-        print("装备掉落创建失败：物品 Rawcode 无效")
-        return
-    end
-    local item_handle = jass.CreateItem(item_id, tonumber(parts[17]) or 0, tonumber(parts[18]) or 0)
-    if item_handle == nil then
-        print("装备掉落创建失败：CreateItem 返回空")
-        return
-    end
     local passive_ids = {}
     if parts[14] ~= "-" and parts[14] ~= "" then
         for passive_id in string.gmatch(parts[14], "[^,]+") do
@@ -137,7 +165,6 @@ local function create_result(parts)
     end
     local equipment = instance.create({
         uid = uid,
-        item = item_handle,
         rawcode = parts[5],
         templateId = parts[6] == "-" and "" or parts[6],
         level = level,
@@ -153,9 +180,39 @@ local function create_result(parts)
         comboSetId = parts[15] == "-" and nil or parts[15],
         comboPieceId = parts[16] == "-" and nil or parts[16],
     })
+    local item = place_equipment(equipment, tonumber(parts[17]) or 0, tonumber(parts[18]) or 0)
+    if not item then return end
     processed_uids[uid] = true
-    instance.bind_item(item_handle, equipment)
-    highlight(item_handle, level)
+    highlight(item, level)
+end
+
+local function on_chest_death(info)
+    chest_sequence = chest_sequence + 1
+    -- 所有客户端在同一死亡事件中创建道具，拾取和地面回收使用同一局内顺序。
+    local equipment = generator.create_chest_drop(info.elapsed, 20000000 + chest_sequence)
+    if not equipment then
+        print("宝箱装备生成失败：缺少掉落模板")
+        return
+    end
+    local item = place_equipment(equipment, info.x, info.y)
+    if not item then return end
+    clean_chest_loot(info.elapsed, false)
+    local count, oldest_lowest = 0, nil
+    for i, entry in ipairs(chest_loot) do
+        if entry.blockId == info.blockId then
+            count = count + 1
+            if not oldest_lowest or entry.equipment.level < chest_loot[oldest_lowest].equipment.level then
+                oldest_lowest = i
+            end
+        end
+    end
+    if count >= MAX_CHEST_LOOT_PER_BLOCK then remove_chest_loot(oldest_lowest) end
+    chest_loot[#chest_loot + 1] = {
+        blockId = info.blockId, item = item, equipment = equipment,
+        expires = equipment.level <= 2 and info.elapsed + LOW_CHEST_LOOT_SECONDS or nil,
+    }
+    clear_marks(false)
+    highlight(item, equipment.level)
 end
 
 -- 只接收怪物槽位确认的死亡。临时封印、援军即使复用怪物物编也不会进入掉落池。
@@ -163,7 +220,7 @@ local function on_death(info)
     if not enabled or not module.is_host() then
         return
     end
-    if info.kind ~= "normal" and info.kind ~= "elite" and info.kind ~= "boss" then return end
+    if info.kind ~= "elite" and info.kind ~= "boss" then return end
     local rule, drop_id = find_rule(info.rawcode, info.kind)
     if rule == nil then
         return
@@ -189,23 +246,28 @@ end
 function module.start(broadcast, allow, compare_late)
     if runtime_scope then return enabled end
     runtime_scope = lifecycle and lifecycle.acquire("equipment.drop", function()
+        clean_chest_loot(0, true)
         clear_marks(true)
         runtime_scope = nil
         sync_broadcast, enabled, late_comparison = nil, false, false
-        drop_sequence, processed_uids = 0, {}
+        drop_sequence, processed_uids, chest_sequence, chest_loot = 0, {}, 0, {}
     end) or nil
     if not runtime_scope then return false end
     sync_broadcast = broadcast
     enabled = allow ~= false
     late_comparison = compare_late == true
-    if not enabled then return false end
-    local death_token = events.on("pve.monster_death", on_death)
-    local tick_token = events.on("pve.tick", function() clear_marks(false) end)
+    local death_token = enabled and events.on("pve.monster_death", on_death)
+    local chest_token = events.on("pve.chest_death", on_chest_death)
+    local tick_token = events.on("pve.tick", function(clock)
+        clean_chest_loot(clock.elapsed, false)
+        clear_marks(false)
+    end)
     runtime_scope:own(function()
-        events.off(death_token)
+        if death_token then events.off(death_token) end
+        events.off(chest_token)
         events.off(tick_token)
     end)
-    return true
+    return enabled
 end
 
 function module.stop()

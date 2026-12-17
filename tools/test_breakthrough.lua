@@ -70,8 +70,13 @@ game("gold/formula")
 local gold, xp = game("gold/main"), game("experience/main")
 local evo, bt = game("evolution/main"), game("breakthrough/main")
 local levels = JiuDou.config.experience.levels
-local threshold = 0
-for i = 1, JiuDou.config.experience.settings.maxLevel - 1 do threshold = threshold + levels[tostring(i)].requiredExp end
+local threshold, cap = 0, 0
+for i = 1, JiuDou.config.experience.settings.maxLevel - 1 do
+    local required = levels[tostring(i)].requiredExp
+    if i < xp.BREAKTHROUGH_LEVEL then threshold = threshold + required end
+    cap = cap + required
+end
+assert(threshold == 12840 and cap == 20840)
 local a, b = {id = 0, attr = "agility"}, {id = 1, attr = "strength"}
 local function start(code, single, training)
     core.lifecycle.begin("repeat")
@@ -108,7 +113,7 @@ assert(xp.register_monster(victim, "normal", "N1M1", 1, 10))
 core.events.emit("pve.tick", {elapsed = 1260})
 death.cb()
 death.cb()
-assert(#received == 2 and a.level == 25)
+assert(#received == 2 and a.level == 28)
 local first, second = received[1], received[2]
 deliver(second, 1)
 deliver(second, nil)
@@ -145,7 +150,7 @@ assert(#ledger == 2 and ledger[1].delta == 4500 and ledger[2].delta == -1500
     and ledger[2].reason == "命运祭献" and ledger[2].playerId == 0)
 assert(xp.grant(0, 999999) and not xp.grant(0, 1))
 deliver(received[#received], 0)
-assert(xp.get_overflow(a) == 7700 and xp.get_snapshot(a).totalExp == threshold + 7700)
+assert(xp.get_overflow(a) == 7700 and xp.get_snapshot(a).totalExp == cap and a.level == 50)
 tick(32.75)
 assert(bt.view(0).pending and bt.result(0).count == 1 and store.sum(a).agility == 0)
 tick(33)
@@ -211,9 +216,10 @@ for i, cost in ipairs({1000,1200,1500,1800,2200}) do
     assert(bt.view(0).options[1].detail:find("主属性+10", 1, true))
     assert(apply(1) and bt.result(0).count == i and store.sum(a).agility == i * 10)
 end
-assert(bt.view(0).info == "本局突破已满" and not xp.grant(0, 1))
+assert(bt.view(0).info == "本局突破已满" and xp.grant(0, 300))
+assert(a.level == 50 and not xp.grant(0, 1))
 start("H0N0", true, true)
-assert(xp.grant(0, threshold) and not xp.grant(0, 1200) and not xp.get_overflow(a))
+assert(xp.grant(0, cap) and not xp.grant(0, 1200) and not xp.get_overflow(a))
 assert(core.lifecycle.finish() and bt.view(0) == nil and bt.summary() == "")
 assert(not bt.sacrifice(0) and #notices > 0)
 print("PASS: deterministic offers, all four heroes, nine blessings, solo fallback, restart and training isolation")

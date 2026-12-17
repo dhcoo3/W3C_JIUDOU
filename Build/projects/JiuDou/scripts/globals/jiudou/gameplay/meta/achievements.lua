@@ -1,18 +1,18 @@
 --- 账号成就。索引对应 JT1ACH 中从低到高的 12 位，已有索引不能重排。
 local M = {}
 M.list = {
-    {name="初破九王", condition="通过普通 1", stat="damage", bp=25, metric="stage", goal=1},
-    {name="普通登顶", condition="通过普通 10", stat="damage", bp=25, metric="stage", goal=10},
-    {name="双宝共鸣", condition="本人激活任一遗物组合", stat="damage", bp=25, metric="bonds", goal=1},
-    {name="借力天灾", condition="装备 3 项天灾能力", stat="damage", bp=25, metric="powers", goal=3},
-    {name="困难登顶", condition="通过困难 10", stat="damage", bp=50, metric="stage", goal=20},
-    {name="双王尽破", condition="本人同局获双王奖励", stat="damage", bp=50, metric="dual", goal=2},
-    {name="五关立足", condition="通过普通 5", stat="life", bp=25, metric="stage", goal=5},
-    {name="困难过半", condition="通过困难 5", stat="life", bp=25, metric="stage", goal=15},
-    {name="五战告捷", condition="累计合格通关 5 次", stat="life", bp=25, metric="wins", goal=5},
-    {name="三域在握", condition="全队占领至少 3 域", stat="life", bp=25, metric="domains", goal=3},
-    {name="全身而退", condition="本人主线零阵亡", stat="life", bp=50, metric="survive", goal=0},
-    {name="九域归一", condition="全队占满 9 域", stat="life", bp=50, metric="domains", goal=9},
+    {name="初破九王", condition="通过普通 1", stat="attack", value=20, power=25, metric="stage", goal=1},
+    {name="普通登顶", condition="通过普通 10", stat="basic_attack_bonus_percent", value=2, power=25, metric="stage", goal=10},
+    {name="双宝共鸣", condition="本人激活任一遗物组合", stat="skill_crit_damage_percent", value=5, power=25, metric="bonds", goal=1},
+    {name="借力天灾", condition="装备 3 项天灾能力", stat="skill_damage_percent", value=2, power=25, metric="powers", goal=3},
+    {name="困难登顶", condition="通过困难 10", stat="attack_speed_percent", value=3, power=50, metric="stage", goal=20},
+    {name="双王尽破", condition="本人同局获双王奖励", stat="damage_reduction_percent", value=1, power=50, metric="dual", goal=2},
+    {name="五关立足", condition="通过普通 5", stat="basic_crit_percent", value=1, power=25, metric="stage", goal=5},
+    {name="困难过半", condition="通过困难 5", stat="health_amplification_percent", value=2, power=25, metric="stage", goal=15},
+    {name="五战告捷", condition="累计合格通关 5 次", stat="health", value=200, power=25, metric="wins", goal=5},
+    {name="三域在握", condition="全队占领至少 3 域", stat="moveSpeed", value=5, power=25, metric="domains", goal=3},
+    {name="全身而退", condition="本人主线零阵亡", stat="armor", value=5, power=50, metric="survive", goal=0},
+    {name="九域归一", condition="全队占满 9 域", stat="basic_crit_damage_percent", value=5, power=50, metric="domains", goal=9},
 }
 
 local bit, nextBit = {}, 1
@@ -27,15 +27,29 @@ function M.has(mask,index)
     return b~=nil and valid(mask,nextBit-1) and math.floor(mask/b)%2==1
 end
 
+local labels = {
+    attack="攻击", health="生命", strength="力量", agility="敏捷", intelligence="智力",
+    armor="护甲", moveSpeed="移动速度", basic_attack_bonus_percent="普攻伤害",
+    skill_crit_damage_percent="技能暴击伤害", skill_damage_percent="技能伤害",
+    attack_speed_percent="攻击速度", damage_reduction_percent="伤害减免",
+    basic_crit_percent="普攻暴击率", health_amplification_percent="生命增幅",
+    basic_crit_damage_percent="普攻暴击伤害",
+}
+
+function M.format(stat,value)
+    return labels[stat].." +"..value..(stat:match("_percent$") and "%" or "")
+end
+
 function M.bonus(mask)
-    local damage,life,count=0,0,0
+    local stats,count,power={},0,0
     for i,def in ipairs(M.list) do
         if M.has(mask,i) then
             count=count+1
-            if def.stat=="damage" then damage=damage+def.bp else life=life+def.bp end
+            power=power+def.power
+            stats[def.stat]=(stats[def.stat] or 0)+def.value
         end
     end
-    return damage,life,count
+    return stats,count,power
 end
 
 -- 能力可主动卸下，只计入结算时已装备的不同天灾，排除空槽和重复编号。

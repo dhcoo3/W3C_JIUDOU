@@ -173,3 +173,37 @@ for _,env in ipairs({"live","offline","error","training","qa","debug"}) do
 end
 reset() start() kk.finish({outcome="ABORT",players={[0]={}}}) assert(#results==0)
 print("KK OK: monthly, free, cancel, tickets, timeout, duplicate sync, owner only, 12 keys, room, results, live guards")
+
+-- GM 副本从普通的三张候选开始，点名必须产生相应的真实选将结果。
+selectHero.stop()
+load("core/30_resource")
+local patched
+dofile("tools/gm/inject.lua")(function(name)
+    local f=assert(io.open(root.."jiudou/gameplay/"..name..".lua","rb"))
+    local s=f:read("a")
+    f:close()
+    return s
+end,function(name,s) if name=="selectHero/main" then patched=s end end)
+selectHero=assert(_G.load(patched))()
+local chatTrigger, chatText
+j.TriggerRegisterPlayerChatEvent=function(t,player,prefix)
+    assert(player==0 and prefix=="-pick ")
+    chatTrigger=t
+end
+j.GetEventPlayerChatString=function() return chatText end
+j.DisplayTimedTextToPlayer=noop
+j.CreateUnit=function(_,code) return string.pack(">I4",code) end
+LK_DEBUG=true
+for i,code in ipairs({"H0Z0","H0L0","H0C0","H0M0"}) do
+    reset()
+    mode="offline"
+    local created
+    assert(selectHero.start(pve,function(_,result) created=result end))
+    chatText="-pick 9"
+    chatTrigger.fire()
+    assert(not created)
+    chatText="-pick "..i
+    chatTrigger.fire()
+    assert(created and #created==1 and created[1].hero.rawcode==code and created[1].unit==code)
+end
+print("PASS four offline GM picks through normal hero creation")

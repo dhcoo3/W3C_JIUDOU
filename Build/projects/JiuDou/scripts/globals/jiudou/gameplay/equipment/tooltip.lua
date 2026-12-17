@@ -109,7 +109,7 @@ function module.build_description(equipment, hero)
         end
     end
     if combo_set_id ~= nil then
-        local active_count = hero and combo.piece_count(instance.get_equipment_instances(hero), combo_set_id) or 0
+        local active_count = hero and combo.piece_count(instance.get_effective_equipment(hero), combo_set_id) or 0
         lines[#lines+1] = ""
         lines[#lines+1] = COLOR.heading .. string.format("套装  ·  %s    %d/3", SET_NAMES[combo_set_id] or combo_set_id, active_count) .. COLOR.reset
         local function bonus(needed, description)

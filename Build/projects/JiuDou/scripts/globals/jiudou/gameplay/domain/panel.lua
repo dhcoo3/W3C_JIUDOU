@@ -75,7 +75,7 @@ local function time_left(seconds)
 end
 
 local function button(parent, name, x, y, w, h, click)
-    local item = UIButton(KIT .. name, parent, {_hasBorder = false, _hasMark = false})
+    local item = UIButton(KIT .. name, parent, {_highlightFdfName = false, _hasBorder = false, _hasMark = false})
         :size(w, h):relation(UI_ALIGN_LEFT_TOP, parent, UI_ALIGN_LEFT_TOP, x, -y)
         :texture(w < 0.110 and "UI\\JiuDou\\chip.blp" or BACKGROUND):fontSize(10)
     item:onEvent(eventKind.uiLeftClick, function()
@@ -256,7 +256,7 @@ end
 local function close_drawer()
     UIKit("jiudou_combat"):release_drawer(view)
     view.drawer:show(false)
-    view.toggle:texture("UI\\JiuDou\\chip.blp"):text("|cfff6d48b九域|r")
+    view.toggle:paint_entry(false)
 end
 
 ---@param summary PveMatchSummary 对局时间与首领进度
@@ -311,10 +311,10 @@ local function build(state, request)
     view = {state = state, root = root, grid = {}, slots = {}, hideAt = 0}
     local combat = UIKit("jiudou_combat")
     root:texture(X_UI_NIL):size(0.196, 0.051):relation(UI_ALIGN_LEFT_TOP, UIGame, UI_ALIGN_LEFT_TOP, 0.006, -0.079)
-    -- 左上追踪栏与战印抽屉边缘重叠。单独分组，不联动隐藏首领条或九域快捷键。
+    -- 左上追踪栏与局外面板边缘重叠。单独分组，不联动隐藏首领条或九域快捷键。
     local track = UIBackdrop(KIT .. "track", root):texture("UI\\JiuDou\\track.blp")
         :size(0.196, 0.051):relation(UI_ALIGN_LEFT_TOP, root, UI_ALIGN_LEFT_TOP, 0, 0):show(true)
-    view.track = track
+    combat:on_meta_cover("domain", function(covered) track:show(not covered) end)
     local bar = UIBackdrop(KIT .. "bossBar", root):adaptive(true):size(0.184, 0.022)
         :relation(UI_ALIGN_TOP, UIGame, UI_ALIGN_TOP, 0, -0.050):texture(BACKGROUND):alpha(215)
     view.boss = button(bar, "boss", 0, 0, 0.184, 0.022, function() ping_boss(view.bossId) end):texture(X_UI_NIL)
@@ -330,10 +330,10 @@ local function build(state, request)
             combat:open_drawer(view, close_drawer)
             view.openRevision = state.localPlayer.revision
             view.drawer:show(true)
-            view.toggle:texture("UI\\JiuDou\\active.blp"):text("|cff83e4e7收起|r")
+            view.toggle:paint_entry(true)
         end
         module.update(view.summary)
-    end):text("|cfff6d48b九域|r")
+    end)
     combat:shortcut(view.toggle, "domain")
     view.goal = button(track, "objective", 0.005, 0.025, 0.186, 0.022, follow_goal)
     -- 统一创建两枚按钮，避免不同英雄或观战视角改变框架分配顺序。
@@ -395,10 +395,6 @@ function module.start(state, request)
     return ok
 end
 
-function module.cover_tracker(covered)
-    if view and view.track then view.track:show(not covered) end
-end
-
 function module.drawer_open()
     return view and view.drawer and view.drawer:isShow() or false
 end
@@ -407,7 +403,9 @@ function module.stop()
     if view then
         local combat = UIKit("jiudou_combat")
         combat:release_drawer(view)
+        combat:on_meta_cover("domain", nil)
         combat:bind_boss_bar(nil)
+        if view.toggle then combat:sidebar(view.toggle,false) end
         class.destroy(view.root)
     end
     view = nil

@@ -22,6 +22,7 @@ local light = "Abilities\\Spells\\Other\\GeneralAuraTarget\\GeneralAuraTarget.md
 local shield = "Abilities\\Spells\\Human\\DivineShield\\DivineShieldTarget.mdl"
 local flare = "Abilities\\Spells\\Other\\Doom\\DoomDeath.mdl"
 local limits = {70, 35}
+local fan_radius, fan_half_angle = 650, math.pi / 4
 
 local function present(p)
     return p and not p.entry.left and j.GetPlayerSlotState(j.Player(p.id)) == j.PLAYER_SLOT_STATE_PLAYING
@@ -128,7 +129,8 @@ local function show_altar(r,kind)
     local raw=api.monster.config.get_variant_rawcode(models[kind],r.data)
     local template=raw and JiuDou.config.units[raw]
     if template then
-        local u=j.CreateUnit(j.Player(15), projector.rawcode_to_integer(raw),x,Y,270)
+        local object=api.monster.config.get_spawn_rawcode(raw)
+        local u=j.CreateUnit(j.Player(15), projector.rawcode_to_integer(object),x,Y,270)
         if u and u~=0 then
             a.image=u
             j.PauseUnit(u,true)
@@ -283,21 +285,19 @@ local function spawn(r)
     local final=JiuDou.config.units[api.monster.config.get_variant_rawcode("B9M1",r.data)]
     if not template or not final then return false end
     local x=positions[kind]
-    local u=j.CreateUnit(j.Player(12),projector.rawcode_to_integer(code),x,Y,270)
+    r.max=math.ceil((420000+(r.data.stage-1)*8000)*(100+85*(r.count-1))/100)
+    local u=api.monster.config.create_variant_unit(j.Player(12),code,x,Y,270,{HP=r.max})
     if not u or u==0 then return false end
     r.boss=u
     j.PauseUnit(u,true)
     for raw in (template.abilList or ""):gmatch("[%w_]+") do
         if #raw==4 then j.UnitRemoveAbility(u,projector.rawcode_to_integer(raw)) end
     end
-    r.max=math.ceil((420000+(r.data.stage-1)*8000)*(100+85*(r.count-1))/100)
     r.attack=math.max(1,math.floor((final.dmgplus1+(final.dice1 or 1))*0.65))
-    local base=math.floor(j.GetUnitState(u,j.UNIT_STATE_MAX_LIFE))
-    if not projector.apply_life_projection(u,JiuDou.config.equipment.statAbilities,r.max-base,0,base) then return false end
     j.SetUnitState(u,j.UNIT_STATE_LIFE,r.max)
     if kind=="event" then j.SetUnitVertexColor(u,86,192,255,255)
     else j.SetUnitVertexColor(u,255,211,115,255) end
-    if not damage.register_target(u,true) then return false end
+    if not damage.register_target(u,true,template.def) then return false end
     for _,p in ipairs(r.players) do
         if present(p) then j.UnitShareVision(u,j.Player(p.id),true) end
     end
@@ -412,12 +412,17 @@ local function telegraph(r, x, y, angle)
     r.fan = {x=x, y=y, dx=math.cos(angle), dy=math.sin(angle), due=r.tick+15}
     r.nextFan = r.tick+80
     j.SetUnitAnimation(r.boss, "spell")
-    for k=-4,4 do
-        local a = angle+k*math.pi/16
-        mark(r, field.fx.warningRing, x+650*math.cos(a), y+650*math.sin(a), 1.5)
-        if math.abs(k)==4 then
-            for _, d in ipairs({210, 430}) do
-                mark(r, field.fx.warningRing, x+d*math.cos(a), y+d*math.sin(a), 1.5)
+    local outline = field.sector_outline(x, y, angle, fan_half_angle, fan_radius, 1.5)
+    if outline then
+        for _, fx in ipairs(outline) do r.fx[#r.fx+1] = fx end
+    else
+        for k=-4,4 do
+            local a = angle+k*fan_half_angle/4
+            mark(r, field.fx.warningRing, x+fan_radius*math.cos(a), y+fan_radius*math.sin(a), 1.5)
+            if math.abs(k)==4 then
+                for _, d in ipairs({210, 430}) do
+                    mark(r, field.fx.warningRing, x+d*math.cos(a), y+d*math.sin(a), 1.5)
+                end
             end
         end
     end
@@ -437,7 +442,7 @@ local function strike(r)
         if living(p) then
             local dx, dy = j.GetUnitX(p.hero)-f.x, j.GetUnitY(p.hero)-f.y
             local dot, d2 = dx*f.dx + dy*f.dy, dx*dx + dy*dy
-            if d2 <= 650*650 and dot >= 0 and dot*dot*2 >= d2 then
+            if d2 <= fan_radius*fan_radius and dot >= 0 and dot*dot*2 >= d2 then
                 pulse(r, p, 18, "seal.fan")
             end
         end

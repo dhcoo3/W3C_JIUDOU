@@ -1,5 +1,5 @@
 --- 技能伤害公式服务。
---- 所有倍率使用十倍定点整数：6 表示 0.6×，10 表示 1×；不使用浮点倍率。
+--- 倍率使用十倍或百倍定点整数，不使用浮点倍率。
 --- 技能最终伤害统一叠加 floor(最终智力 / 10) 的智力技能伤害加成。
 local hero_stats = JiuDou.module("gameplay.hero.stats")
 
@@ -10,6 +10,7 @@ local ATTRIBUTE_LABELS = {
     agility = "敏捷",
     intelligence = "智力",
     primary = "主属性",
+    attack = "攻击力",
 }
 
 local function normalize_multiplier(multiplier_tenth)
@@ -20,12 +21,13 @@ local function normalize_multiplier_hundredth(multiplier_hundredth)
     return math.max(0, math.floor(tonumber(multiplier_hundredth) or 0))
 end
 
---- 取得公式使用的属性最终值。primary 会解析为英雄当前主属性。
+--- 取得公式使用的属性最终值。attack 读取英雄面板攻击力，primary 解析为当前主属性。
 ---@param hero unit
 ---@param attribute_id string
 ---@return integer value
 function module.get_attribute_value(hero, attribute_id)
     attribute_id = attribute_id or "primary"
+    if attribute_id == "attack" then return math.max(0, hero_stats.get_stat(hero, "attack") or 0) end
     local resolved = attribute_id == "primary" and hero_stats.get_primary_attribute(hero) or attribute_id
     return math.max(0, hero_stats.get_primary_value(hero, resolved))
 end

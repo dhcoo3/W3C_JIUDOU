@@ -14,6 +14,7 @@ local module = {}
 ---@field forgeRank integer 强化次数
 ---@field reforges integer 付费重铸次数
 ---@field artifact boolean 神器标志
+---@field pickedUp boolean|nil 是否曾进入英雄或信使的物品栏
 ---@field autoSkillId string|nil 自动技能 ID
 ---@field passiveSkillIds string[] 普通被动 ID
 ---@field comboSetId string|nil 套装 ID
@@ -23,6 +24,8 @@ local module = {}
 ---@field playerId integer 玩家编号
 ---@field hero unit 英雄句柄
 ---@field slots table<integer, item|nil> 当前 6 格物品
+---@field absorbed EquipmentInstance[] 已吞噬且持续生效的装备
+---@field obtained table<integer, boolean> 本局本人和信使获得过的装备
 
 ---@class EquipmentInventoryProxy
 ---@field playerId integer 玩家编号
@@ -213,6 +216,8 @@ function module.register_hero(playerId, hero)
         playerId = playerId,
         hero = hero,
         slots = {},
+        absorbed = {},
+        obtained = {},
     }
     by_hero[hero] = state
     hero_by_player[playerId] = hero
@@ -271,6 +276,15 @@ function module.get_inventory_owner(unit_handle)
     end
     local proxy = proxy_by_unit[unit_handle]
     return proxy and proxy.hero or nil
+end
+
+function module.record_acquired(carrier, equipment)
+    if not equipment then return end
+    equipment.pickedUp = true
+    local meta = JiuDou.gameplay.meta
+    if meta and meta.items then
+        meta.items.receive(by_hero[module.get_inventory_owner(carrier)], equipment)
+    end
 end
 
 ---@param unit_handle unit 单位句柄
@@ -412,6 +426,21 @@ function module.get_equipment_slots(hero)
         result[slot] = item_handle and by_item[item_handle] or nil
     end
     return result
+end
+
+--- 战斗计算专用。吞噬的实例仍保留原 UID 供技能冷却使用。
+function module.get_effective_equipment(hero)
+    local result = module.get_equipment_instances(hero)
+    local state = by_hero[hero]
+    for _, equipment in ipairs(state and state.absorbed or {}) do
+        result[#result + 1] = equipment
+    end
+    return result
+end
+
+function module.retain_absorbed(hero, equipment)
+    local state = by_hero[hero]
+    state.absorbed[#state.absorbed + 1] = equipment
 end
 
 ---@return table<integer, EquipmentInstance> all 当前所有实例

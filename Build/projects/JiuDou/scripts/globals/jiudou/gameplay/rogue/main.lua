@@ -12,6 +12,9 @@ local wukong = JiuDou.module("gameplay.rogue.skills.wukong")
 local arthas = JiuDou.module("gameplay.rogue.skills.arthas")
 local houyi = JiuDou.module("gameplay.rogue.skills.houyi")
 local hero_damage = JiuDou.module("gameplay.rogue.skills.hero_damage")
+local trio = JiuDou.module("gameplay.rogue.skills.trio")
+local mozi = JiuDou.module("gameplay.rogue.skills.mozi")
+local hero_pool = JiuDou.module("gameplay.selectHero.data.hero_pool")
 local debug = JiuDou.module("gameplay.rogue.debug")
 local lifecycle = JiuDou.core and JiuDou.core.lifecycle
 
@@ -108,7 +111,7 @@ local function show_local_offer(state)
     popup.set_hero_name(hero_name)
     popup.set_hero_level(string.format("%d 级", offer.heroLevel))
     if type(state.heroRawcode) == "string" and state.heroRawcode ~= "" then
-        local portrait = japi.AssetsImage("selectHero/portraits/" .. string.lower(state.heroRawcode))
+        local portrait = hero_pool.image("portraits", state.heroRawcode)
         if type(portrait) == "string" and portrait ~= "" then
             popup.set_hero_portrait(portrait)
         end
@@ -381,7 +384,7 @@ function module.preload(on_completed)
     return hero_stats.preload(on_completed)
 end
 
-function module.start(hero_results, seed)
+function module.start(hero_results, seed, borrowing)
     if started then return false end
     local valid, errors = config.validate()
     if not valid then
@@ -391,6 +394,8 @@ function module.start(hero_results, seed)
     started = true
     if lifecycle ~= nil then
         lifecycle.acquire("rogue.main", function()
+            stop_child(mozi)
+            stop_child(trio)
             stop_child(hero_damage)
             stop_child(houyi)
             stop_child(arthas)
@@ -405,7 +410,9 @@ function module.start(hero_results, seed)
     session_seed = math.max(1, math.floor(tonumber(seed) or 1))
     session_id = session_seed % 2147483647
     if session_id < 1 then session_id = 1 end
-    for _, result in ipairs(hero_results or {}) do state_store.create(result) end
+    for _, result in ipairs(hero_results or {}) do
+        state_store.create(result)
+    end
     sync_available = sync.start(dispatch_message)
     critical_enabled = sync_available or count_states() <= 1
     if not sync_available and count_states() > 1 then
@@ -422,10 +429,12 @@ function module.start(hero_results, seed)
         print("肉鸽系统启动失败：无法创建强化倒计时")
         return false
     end
-    wukong.start(hero_results or {}, session_seed)
-    arthas.start(hero_results or {})
-    houyi.start(hero_results or {})
-    hero_damage.start(hero_results or {}, session_seed)
+    wukong.start(hero_results or {}, session_seed, borrowing)
+    arthas.start(hero_results or {}, borrowing)
+    houyi.start(hero_results or {}, borrowing)
+    hero_damage.start(hero_results or {}, borrowing)
+    trio.start(hero_results or {}, borrowing)
+    mozi.start(hero_results or {}, borrowing)
     debug.start(module)
     print(string.format("肉鸽系统已启动：玩家=%d，同步=%s", count_states(), tostring(sync_available)))
     return true
@@ -445,6 +454,10 @@ end
 
 function module.get_skill_value(hero, skill_rawcode, modifier_key)
     local state = state_store.get_by_hero(hero)
+    local copy = JiuDou.gameplay.skill and JiuDou.gameplay.skill.copy
+    local slot = tonumber(skill_rawcode:sub(4,4))
+    local active = copy and slot and copy.slot(hero, slot)
+    if active and active ~= skill_rawcode then return 0 end
     local skill = state and state.skills[skill_rawcode] or nil
     return skill and skill[modifier_key] or 0
 end

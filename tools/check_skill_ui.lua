@@ -45,9 +45,22 @@ for group = 1, 2 do
         end
         local skill = wanted[id]
         if skill then
-            local icon = "war3mapImage\\selectHero\\skills\\" .. id:lower() .. ".blp"
-            assert(fields.aart0 == icon and fields.arar0 == icon and map:has_file(icon), id .. " icon")
-            assert(map:has_file("ReplaceableTextures\\CommandButtonsDisabled\\DIS" .. id:lower() .. ".blp"), id)
+            if id == "A0W1" or id == "A0W2" then
+                assert(base == "ANcl", id .. " cast shell")
+                assert(fields.acat0 == "" and fields.atat0 == "" and fields.aeat0 == "", id .. " native cast art")
+                local order = id == "A0W1" and "fanofknives" or "blink"
+                for level = 1, skill.levels do
+                    assert(fields["Ncl6" .. level] == order, id .. " native order " .. level)
+                end
+            end
+            local icon = skill.Art or "war3mapImage\\selectHero\\skills\\" .. id:lower() .. ".blp"
+            if icon:lower():match("^replaceabletextures") then
+                -- 与父技能相同的图标可被 w2l 省略。其余显式字段须与原生图标相符。
+                assert((not fields.aart0 or fields.aart0 == icon) and (not fields.arar0 or fields.arar0 == icon), id .. " native icon")
+            else
+                assert(fields.aart0 == icon and fields.arar0 == icon and map:has_file(icon), id .. " icon")
+                assert(map:has_file("ReplaceableTextures\\CommandButtonsDisabled\\DIS" .. id:lower() .. ".blp"), id)
+            end
             assert(fields.aret0 == "" and fields.arut0 == "", id .. " research text")
             local required = assert(parents[base], base)
             for level = 1, skill.levels do

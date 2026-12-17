@@ -168,33 +168,38 @@ end
 
 local function install_hooks()
     if not frame.is_available() then return false end
-    local codes, positions = {}, {}
-    for _, code in ipairs(active_hero_definition.abilities or {}) do
+    local positions = {}
+    for index, code in ipairs(active_hero_definition.abilities or {}) do
         local ability = abilities[code]
         if ability then
-            codes[skill_id(code)] = code
-            if code == "A0E4" then codes[skill_id("R0E4")] = code end
             local row, col = tonumber(ability.Buttonpos_2), tonumber(ability.Buttonpos_1)
-            if row and col then positions[row * 4 + col] = code end
+            if row and col then positions[row * 4 + col] = index end
         end
     end
     -- 学习时右下角被取消占用，大招上移到原来的加号。两个位置都需监听。
     if positions[11] and not positions[7] then positions[7] = false end
     local complete = true
-    for index, fallback in pairs(positions) do
+    for index, slot in pairs(positions) do
         local button = frame.get_command_bar_button(math.floor(index / 4), index % 4)
         if not button or not frame.watch_hover(button, ui, function()
             if not active_hero then return end
             local ability, order = frame.command_binding(button)
-            local code, learning
-            if ability == nil then
-                code = fallback
-            elseif codes[order] then
-                code, learning = codes[order], true
-            else
-                code = codes[ability]
+            local copy = JiuDou.gameplay.skill and JiuDou.gameplay.skill.copy
+            local hovered
+            for key, native in ipairs(active_hero_definition.abilities) do
+                local code, equipped
+                if copy then code, equipped = copy.slot(active_hero, key) end
+                code = code or native
+                local raw = skill_id(code)
+                if ability == raw or (code == "A0E4" and ability == skill_id("R0E4"))
+                    or (ability == nil and slot == key) then
+                    hovered = code
+                end
+                if order == raw and not equipped then
+                    return module.build_description(active_hero, code, true)
+                end
             end
-            if code then return module.build_description(active_hero, code, learning) end
+            if hovered then return module.build_description(active_hero, hovered, false) end
         end) then
             complete = false
         end

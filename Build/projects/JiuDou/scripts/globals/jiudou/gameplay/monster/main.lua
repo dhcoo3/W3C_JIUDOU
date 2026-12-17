@@ -11,15 +11,16 @@ local experience = JiuDou.module("gameplay.experience.main")
 local special_spawn = JiuDou.module("gameplay.monster.special_spawn")
 local timeline_service = JiuDou.module("gameplay.monster.timeline")
 local initial_queue = JiuDou.module("gameplay.monster.initial_queue")
+local chests = JiuDou.module("gameplay.monster.chests")
 local cataclysm_ui = JiuDou.module("gameplay.monster.ui.cataclysm")
 local special_count_ui = JiuDou.module("gameplay.monster.ui.special_count")
 local events = JiuDou.core.events
-local domain = JiuDou.module("gameplay.domain.main")
 local disaster = JiuDou.module("gameplay.adventure.disaster")
 
 local module = {}
 
 local NEUTRAL_HOSTILE_PLAYER_ID = 12
+local ATTACK_ORDER_ID = 851983
 local WALKABLE_PATHING = jass.PATHING_TYPE_WALKABILITY
 local NORMAL_SLOT_COUNT = 450
 local ELITE_SLOT_COUNT = 27
@@ -109,7 +110,7 @@ local function seconds_to_ticks(seconds)
     return math.ceil(seconds / config.SETTINGS.schedulerIntervalSeconds)
 end
 
-local function get_random_point(region, rng)
+local function get_random_point(region, rng, accepts)
     local inset = config.SETTINGS.pointInset
     local minimum_x = math.ceil(region.minX + inset)
     local maximum_x = math.floor(region.maxX - inset)
@@ -122,11 +123,12 @@ local function get_random_point(region, rng)
     for _ = 1, config.SETTINGS.randomPointAttempts do
         local x = random.next_integer(rng, minimum_x, maximum_x)
         local y = random.next_integer(rng, minimum_y, maximum_y)
-        if not jass.IsTerrainPathable(x, y, WALKABLE_PATHING) then
+        if not jass.IsTerrainPathable(x, y, WALKABLE_PATHING) and (not accepts or accepts(x, y)) then
             return x, y
         end
     end
 
+    if accepts then return nil end
     print("警告：刷怪区域未找到可行走随机点，回退至中心：" .. region.name)
     return (region.minX + region.maxX) * 0.5, (region.minY + region.maxY) * 0.5
 end
@@ -150,12 +152,8 @@ local function get_nearby_random_point(region, center_x, center_y, rng)
     return get_random_point(region, rng)
 end
 
-local function create_unit(rawcode, x, y, facing)
-    local unit_id = rawcode_to_unit_id(rawcode)
-    if unit_id == nil then
-        return nil
-    end
-    return jass.CreateUnit(jass.Player(NEUTRAL_HOSTILE_PLAYER_ID), unit_id, x, y, facing)
+local function create_unit(rawcode, x, y, facing, object_rawcode)
+    return config.create_variant_unit(jass.Player(NEUTRAL_HOSTILE_PLAYER_ID), rawcode, x, y, facing, nil, object_rawcode)
 end
 
 --- 将 Boss 当前视野共享给本局所有 PVE 玩家。
@@ -403,7 +401,7 @@ local function register_unit(slot, unit_handle, rawcode, x, y, facing, active_ab
     else
         slot_by_unit[unit_handle] = slot
     end
-    damage_numbers.register_target(unit_handle, slot.kind == "boss")
+    damage_numbers.register_target(unit_handle, slot.kind == "boss", JiuDou.config.units[rawcode].def)
     local max_life = 1
     if type(jass.GetUnitState) == "function" and jass.UNIT_STATE_MAX_LIFE ~= nil then
         max_life = math.max(1, math.floor(tonumber(jass.GetUnitState(unit_handle, jass.UNIT_STATE_MAX_LIFE)) or 1))
@@ -432,15 +430,27 @@ local function spawn_normal(slot)
     if melee then
         rawcode = tier_units.normalMeleeRawcode
     end
+    local object_rawcode = slot.region[melee and "meleeObject" or "rangedObject"]
+    if not object_rawcode then error("区域普通兵物编缺失：区域=" .. tostring(slot.blockId)) end
     rawcode = config.get_variant_rawcode(rawcode, difficulty)
     if rawcode == nil then error("普通怪难度变体缺失：区域=" .. tostring(slot.blockId)) end
     local x, y = slot.homeX, slot.homeY
     if not slot.unit then x, y = get_random_point(slot.region, slot.random) end
     local facing = random.next_integer(slot.random, 0, 359)
-    local unit_handle = create_unit(rawcode, x, y, facing)
+    local unit_handle = create_unit(rawcode, x, y, facing, object_rawcode)
     if not unit_handle or unit_handle == 0 then
         if slot.unit then return false end
         error("普通怪创建失败：" .. rawcode)
+    end
+    -- 普通怪的索敌和回位使用九域边界，避免中立生物的原生索敌和警戒范围抢回命令。
+    if type(jass.SetUnitAcquireRange) == "function" then
+        jass.SetUnitAcquireRange(unit_handle, 0)
+    end
+    if type(jass.SetUnitCreepGuard) == "function" then
+        jass.SetUnitCreepGuard(unit_handle, false)
+    end
+    if type(jass.RemoveGuardPosition) == "function" then
+        jass.RemoveGuardPosition(unit_handle)
     end
     local trait
     if melee and current_army_tier >= 4 then
@@ -449,6 +459,7 @@ local function spawn_normal(slot)
         elseif roll <= 20 and current_army_tier >= 5 then trait = "heavy" end
     end
     register_unit(slot, unit_handle, rawcode, x, y, facing, {}, nil, trait)
+    slot.spawnRawcode = object_rawcode
     return true
 end
 
@@ -789,6 +800,7 @@ end
 local function on_monster_death()
     if not running then return end
     local dying_unit = jass.GetDyingUnit()
+    if chests.on_death(dying_unit, scheduler_tick) then return end
     local special_slot = special_slot_by_unit[dying_unit]
     if special_slot ~= nil then
         events.emit("pve.special_death", {kind = special_slot.kind, playerId = get_killer_player_id(), rawcode = special_slot.rawcode})
@@ -836,25 +848,65 @@ local function find_target(slot, heroes)
     local unit_y = jass.GetUnitY(slot.unit)
     local closest = nil
     local closest_distance = nil
-    -- 普通 1 占领后保留近战压力，避免复活或转场时整区普通怪同时追来。
-    -- 精英、特殊怪和首领不受影响。取区域状态不引入新随机数。
-    local max_distance = math.huge
-    if slot.kind == "normal" and difficulty.variantIndex == 1 and domain.is_captured(slot.blockId) then
-        local radius = config.SETTINGS.capturedAggroRadius
-        max_distance = radius * radius
-    end
     for _, hero in ipairs(heroes) do
         local hero_x = jass.GetUnitX(hero)
         local hero_y = jass.GetUnitY(hero)
         if is_inside_region(slot.region, hero_x, hero_y) then
             local distance = squared_distance(unit_x, unit_y, hero_x, hero_y)
-            if distance <= max_distance and (closest_distance == nil or distance < closest_distance) then
+            if closest_distance == nil or distance < closest_distance then
                 closest = hero
                 closest_distance = distance
             end
         end
     end
     return closest, closest_distance or 0
+end
+
+local function collect_heroes_by_block()
+    local by_block = {}
+    -- hero_results 已按玩家编号排序。等距时保留先遍历到的目标。
+    for _, result in ipairs(hero_results) do
+        local unit = result.unit
+        if is_alive(unit)
+            and jass.GetPlayerSlotState(jass.Player(result.playerId)) == jass.PLAYER_SLOT_STATE_PLAYING then
+            local x, y = jass.GetUnitX(unit), jass.GetUnitY(unit)
+            for _, block in ipairs(config.BLOCKS) do
+                if is_inside_region(block.region, x, y) then
+                    local candidates = by_block[block.id] or {}
+                    candidates[#candidates + 1] = {unit = unit, x = x, y = y}
+                    by_block[block.id] = candidates
+                    break
+                end
+            end
+        end
+    end
+    return by_block
+end
+
+local function update_normal_ai(slot, candidates)
+    local unit = slot.unit
+    local x, y = jass.GetUnitX(unit), jass.GetUnitY(unit)
+    local target, nearest = nil, math.huge
+    if candidates then
+        for _, hero in ipairs(candidates) do
+            local distance = squared_distance(x, y, hero.x, hero.y)
+            if distance < nearest then
+                target, nearest = hero.unit, distance
+            end
+        end
+    end
+    local order = type(jass.GetUnitCurrentOrder) == "function" and jass.GetUnitCurrentOrder(unit)
+    if target then
+        slot.lastAction = scheduler_tick
+        local interrupted = order and order ~= ATTACK_ORDER_ID
+        if (slot.currentTarget ~= target or interrupted) and jass.IssueTargetOrder(unit, "attack", target) then
+            slot.currentTarget = target
+        end
+    elseif slot.currentTarget or (order == 0 and squared_distance(x, y, slot.homeX, slot.homeY) > 64 * 64) then
+        if jass.IssuePointOrder(unit, "move", slot.homeX, slot.homeY) then
+            slot.currentTarget = nil
+        end
+    end
 end
 
 local function try_cast_ability(slot, target, target_distance, elapsed_seconds)
@@ -884,8 +936,16 @@ end
 
 local function update_ai()
     local heroes = collect_heroes()
+    local heroes_by_block = collect_heroes_by_block()
     local elapsed_seconds = scheduler_tick * config.SETTINGS.schedulerIntervalSeconds
-    for _, slot in ipairs(slots) do
+    for index = 1, NORMAL_SLOT_COUNT do
+        local slot = slots[index]
+        if is_alive(slot.unit) then
+            update_normal_ai(slot, heroes_by_block[slot.blockId])
+        end
+    end
+    for index = NORMAL_SLOT_COUNT + 1, #slots do
+        local slot = slots[index]
         if is_alive(slot.unit) then
             local target, target_distance = find_target(slot, heroes)
             if target == nil then
@@ -1034,6 +1094,7 @@ on_scheduler_tick = function()
     scheduler_tick = scheduler_tick + 1
     flush_notices()
     process_due_spawns()
+    chests.tick(scheduler_tick)
     if scheduler_tick % seconds_to_ticks(config.SETTINGS.aiIntervalSeconds) == 0 then
         update_ai()
     end
@@ -1089,7 +1150,7 @@ function module.get_state_summary()
         )
         hash = hash_text(record, hash)
         hash = hash_text(table.concat({slot.tier or 0, slot.trait or "-", slot.rankRandom.state,
-            slot.lastAction or 0}, ","), hash)
+            slot.lastAction or 0, slot.spawnRawcode or "-"}, ","), hash)
     end
     for _, slot in ipairs(special_slots) do
         if is_alive(slot.unit) then special_alive = special_alive + 1 end
@@ -1178,6 +1239,7 @@ function module.start(selection, selections, session_seed)
     death_trigger = jass.CreateTrigger()
     local scope = JiuDou.core.lifecycle.acquire("monster.units", function()
         running = false
+        chests.stop()
         for _, list in ipairs({slots, special_slots}) do
             for _, slot in ipairs(list) do
                 clear_boss_affix_effect(slot)
@@ -1207,6 +1269,7 @@ function module.start(selection, selections, session_seed)
     jass.TriggerAddAction(death_trigger, on_monster_death)
 
     running = true
+    chests.start(session_seed_value, jass.Player(NEUTRAL_HOSTILE_PLAYER_ID), get_random_point)
     start_scheduler()
     start_initial_spawn()
     return true

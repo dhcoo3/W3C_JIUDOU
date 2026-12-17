@@ -68,7 +68,7 @@ local scenarios = {
         assert(not api.rogue.state.get_by_player_id(0).currentOffer)
         click("relic_open")
     end},
-    [36] = {"Tracking", function() click("relic_track") end},
+    [36] = {"RelicPing", function() click("relic_ping") end},
 }
 core.events.on("pve.tick", function(c)
     if not hero or done then return end

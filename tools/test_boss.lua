@@ -45,6 +45,9 @@ function j.SetUnitAbilityLevel(u,ability,level)
 end
 JiuDou.publish("gameplay.monster.config", {
     get_variant_rawcode=identity,
+    create_variant_unit=function(owner,raw,x,y,facing)
+        return j.CreateUnit(owner,projector.rawcode_to_integer(raw),x,y,facing)
+    end,
     get_tier_units=function() return {normalMeleeRawcode="n000"} end,
 })
 JiuDou.publish("gameplay.hero.stats", {get_basic_attack_bonus_percent=function() return 200 end})

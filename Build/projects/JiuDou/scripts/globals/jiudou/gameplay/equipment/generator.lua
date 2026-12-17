@@ -1,11 +1,16 @@
 --- 装备结果生成器。
---- 掉落由房主生成，锻造台从同步输入生成。所有随机使用可复现的确定性随机流。
+--- 精英和首领掉落由房主生成。宝箱和锻造台从同步输入重现随机结果。
 local config = JiuDou.config.equipment
 local random = JiuDou.module("gameplay.monster.random")
 local instance = JiuDou.module("gameplay.equipment.instance")
 
 local module = {}
 local session_seed = 13579
+local CHEST_LEVELS = {
+    {65, 35},
+    {30, 25, 45},
+    {10, 15, 65, 10},
+}
 
 local function level_config(level)
     return config.levels["LEVEL_" .. tostring(level)]
@@ -172,6 +177,18 @@ end
 function module.create_drop(drop_rule, uid, serial)
     local level = random.next_integer(seeded_random(serial, 71), drop_rule.levelMin, drop_rule.levelMax)
     return module.create_instance(level, nil, drop_rule.poolId, uid, serial + 1000)
+end
+
+--- 每个宝箱固定一件，按死亡时的战斗时钟抽取装备阶级。
+function module.create_chest_drop(elapsed, uid)
+    local weights = CHEST_LEVELS[elapsed >= 21 * 60 and 3 or (elapsed >= 12 * 60 and 2 or 1)]
+    local roll = random.next_integer(seeded_random(uid, 73), 1, 100)
+    for level, weight in ipairs(weights) do
+        roll = roll - weight
+        if roll <= 0 then
+            return module.create_instance(level, nil, "ALL", uid, uid)
+        end
+    end
 end
 
 --- 根据两个材料等级生成下一级装备。

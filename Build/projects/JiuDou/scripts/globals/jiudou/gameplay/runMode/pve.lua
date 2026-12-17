@@ -78,6 +78,8 @@ function module.start(selection, heroes, seed)
     api.meta.cultivation.apply(heroes)
     if api.seal and api.seal.main then api.seal.main.start(heroes,seed) end
     if not domain.start(selection, heroes, seed) then return false end
+    local copy = api.skill and api.skill.copy
+    if copy then copy.start(heroes) end
     if not evolution.start(selection, heroes, seed) then return false end
     if not adventure.start(selection, heroes, seed) then return false end
     if not api.equipment.forge.start(selection, heroes, seed) then return false end
@@ -88,6 +90,7 @@ function module.start(selection, heroes, seed)
     scope:own(contribution.stop)
     balance.start(selection, heroes, seed, listen)
     listen("pve.finish", function(data)
+        if copy then copy.freeze() end
         monster.stop_main()
         if data and data.outcome == "WIN" and api.seal and api.seal.boss then
             -- 主线时钟在此停止。保留装备、已激活遗物、祝福与专精的战斗回调。
@@ -103,7 +106,11 @@ function module.start(selection, heroes, seed)
         local ok, err = pcall(api.meta.panel.start)
         if not ok then print("JD_META panel " .. tostring(err)) end
     end
-    return monster.start(selection, heroes, seed)
+    if not monster.start(selection, heroes, seed) then return false end
+    if api.raid and api.raid.main and not api.raid.main.start(selection, heroes) then
+        print("突袭系统未能启动")
+    end
+    return true
 end
 
 JiuDou.publish("gameplay.runMode.pve", module)

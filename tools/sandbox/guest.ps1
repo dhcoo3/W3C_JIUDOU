@@ -28,6 +28,23 @@ function Initialize-Guest {
     }
 }
 
+function Resize-VerifiedGame($game, [int]$width, [int]$height) {
+    $game.Refresh()
+    $hwnd = $game.MainWindowHandle
+    [uint32]$owner = 0
+    if ($hwnd -eq 0 -or ![JiuDouFrame]::GetWindowThreadProcessId($hwnd,[ref]$owner) -or $owner -ne $game.Id) {return $false}
+    $client = New-Object JiuDouFrame+Rect
+    $outer = New-Object JiuDouFrame+Rect
+    if ([JiuDouFrame]::IsZoomed($hwnd)) { [JiuDouFrame]::ShowWindow($hwnd,9) | Out-Null }
+    if (![JiuDouFrame]::GetClientRect($hwnd,[ref]$client) -or ![JiuDouFrame]::GetWindowRect($hwnd,[ref]$outer)) { return $false }
+    $w = $width + ($outer.right - $outer.left) - $client.right
+    $h = $height + ($outer.bottom - $outer.top) - $client.bottom
+    if (![JiuDouFrame]::SetWindowPos($hwnd,[IntPtr]::Zero,24,24,$w,$h,0x14)) { return $false }
+    if (![JiuDouFrame]::GetClientRect($hwnd,[ref]$client) -or $client.right -ne $width -or $client.bottom -ne $height) {return $false}
+    Write-GuestLog ("Checked client size {0}x{1}" -f $width,$height)
+    return $true
+}
+
 function Save-GuestFrame($game, $name) {
     $game.Refresh()
     $hwnd = $game.MainWindowHandle
@@ -43,7 +60,7 @@ function Save-GuestFrame($game, $name) {
     $g = [Drawing.Graphics]::FromImage($img)
     try {
         $g.CopyFromScreen($pt.x,$pt.y,0,0,$img.Size)
-        if ($uiProbe) {
+        if ($uiProbe -or $portraitProbe) {
             $buffer = New-Object IO.MemoryStream
             try {
                 $img.Save($buffer,[Drawing.Imaging.ImageFormat]::Jpeg)
@@ -68,18 +85,24 @@ public static class JiuDouFrame {
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int left,top,right,bottom; }
     [StructLayout(LayoutKind.Sequential)] public struct Point { public int x,y; }
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out Rect r);
+    [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out Rect r);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int how);
+    [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int height, uint flags);
     [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref Point p);
 }
 '@
     [JiuDouFrame]::SetProcessDPIAware() | Out-Null
     $uiProbe = Test-Path -LiteralPath 'C:\JDInput\ui.txt'
-    if ($uiProbe) {
+    $portraitProbe = Test-Path -LiteralPath 'C:\JDInput\portrait.txt'
+    if ($uiProbe -or $portraitProbe) {
         # Warm up the JPEG encoder in the guest, before the brief menu scenes.
         $warm = New-Object Drawing.Bitmap 16,16
         $warmBuffer = New-Object IO.MemoryStream
         try { $warm.Save($warmBuffer,[Drawing.Imaging.ImageFormat]::Jpeg) } finally { $warmBuffer.Dispose(); $warm.Dispose() }
     }
     $map = 'C:\War3\Maps\Test\Visual.w3x'
+    if ($portraitProbe) { 'READY' | Set-Content C:\JDResults\seal6-capture.txt }
     Copy-Item -LiteralPath C:\JDInput\Visual.w3x -Destination $map
     $hash = (Get-FileHash -LiteralPath $map).Hash
     if ($hash -ne (Get-Content C:\JDInput\expected.txt -First 1)) { throw 'Map SHA256 mismatch' }
@@ -96,11 +119,14 @@ public static class JiuDouFrame {
     $phase = 0
     $sampleCount = 0
     $actors = Test-Path -LiteralPath 'C:\JDInput\actor.txt'
+    $portraitStage = 0
     $events = 0
     $last = -1
     $src = $null
-    while ($clock.Elapsed.TotalSeconds -lt 135) {
+    $timeout = if ($portraitProbe) {205} else {135}
+    while ($clock.Elapsed.TotalSeconds -lt $timeout) {
         if ($game.HasExited) { throw "Guest process exited: $($game.ExitCode)" }
+        if ($portraitProbe -and $portraitStage -eq 0 -and (Resize-VerifiedGame $game 1024 768)) {$portraitStage=1}
         if (!$src) {
             $files = @(Get-ChildItem -Path 'C:\War3\Logs\RunVisual*.txt')
             if ($files.Count -gt 1) {throw 'Multiple QA logs'}
@@ -110,6 +136,21 @@ public static class JiuDouFrame {
             $last=(Get-Item $src).Length
             $message=[IO.File]::ReadAllText($src)
             [IO.File]::WriteAllText('C:\JDResults\game.log',$message)
+            if ($portraitProbe -and $portraitStage -eq 1 -and $message.Contains('SEAL6_PORTRAIT_OK 4:3 ')) {
+                Start-Sleep -Milliseconds 350
+                Save-GuestFrame $game 'seal6-1024x768'
+                if (!(Test-Path C:\JDResults\seal6-1024x768.jpg)) {throw 'Missing 4:3 capture'}
+                if (!(Resize-VerifiedGame $game 1600 900)) {throw 'Could not switch the guest to widescreen'}
+                'DONE' | Set-Content C:\JDResults\seal6-4x3.ack
+                $portraitStage=2
+            }
+            if ($portraitProbe -and $portraitStage -eq 2 -and $message.Contains('SEAL6_PORTRAIT_OK 16:9 ')) {
+                Start-Sleep -Milliseconds 350
+                Save-GuestFrame $game 'seal6-1600x900'
+                if (!(Test-Path C:\JDResults\seal6-1600x900.jpg)) {throw 'Missing widescreen capture'}
+                'DONE' | Set-Content C:\JDResults\seal6-16x9.ack
+                $portraitStage=3
+            }
             $samples=[regex]::Matches($message,'(?m)^FX_SAMPLE \w+')
             if ($samples.Count -gt $sampleCount) {
                 $sampleCount=$samples.Count
@@ -128,7 +169,7 @@ public static class JiuDouFrame {
         }
         $tag='p{0}-{1:D4}' -f $phase,$seq
         $begin=$clock.ElapsedMilliseconds
-        Save-GuestFrame $game $tag
+        if (!$portraitProbe) { Save-GuestFrame $game $tag }
         if ($uiProbe -and ($clock.ElapsedMilliseconds - $begin) -gt 1500) {
             Write-GuestLog "Slow capture $tag $($clock.ElapsedMilliseconds - $begin) ms"
         }
@@ -137,6 +178,7 @@ public static class JiuDouFrame {
         Start-Sleep -Milliseconds $(if ($phase -eq 0 -and !$uiProbe) {450} elseif ($actors) {25} else {125})
     }
     if ($phase -ne 6 -or $message -notmatch '(?m)^BOOT Visual\w*') { throw "Incomplete QA sequence: $phase" }
+    if ($portraitProbe -and $portraitStage -ne 3) { throw "Incomplete two-size capture: $portraitStage" }
     Write-GuestLog 'End of automated route'
     'DONE' | Set-Content C:\JDResults\result.txt
 } catch {

@@ -15,6 +15,8 @@ JiuDou.config.regions = {
         ["minY"] = 2336,
         ["maxX"] = -2816,
         ["maxY"] = 6912,
+        ["meleeObject"] = "N1M1",
+        ["rangedObject"] = "N1R1",
     },
     ["Map_Block_2"] = {
         ["name"] = "Map_Block_2",
@@ -22,6 +24,8 @@ JiuDou.config.regions = {
         ["minY"] = 2176,
         ["maxX"] = 1984,
         ["maxY"] = 6944,
+        ["meleeObject"] = "R2M1",
+        ["rangedObject"] = "R2R1",
     },
     ["Map_Block_3"] = {
         ["name"] = "Map_Block_3",
@@ -29,6 +33,8 @@ JiuDou.config.regions = {
         ["minY"] = 2016,
         ["maxX"] = 7136,
         ["maxY"] = 6848,
+        ["meleeObject"] = "R3M1",
+        ["rangedObject"] = "R3R1",
     },
     ["Map_Block_4"] = {
         ["name"] = "Map_Block_4",
@@ -36,6 +42,8 @@ JiuDou.config.regions = {
         ["minY"] = -2880,
         ["maxX"] = -2784,
         ["maxY"] = 1568,
+        ["meleeObject"] = "R4M1",
+        ["rangedObject"] = "R4R1",
     },
     ["Map_Block_5"] = {
         ["name"] = "Map_Block_5",
@@ -43,6 +51,8 @@ JiuDou.config.regions = {
         ["minY"] = -2944,
         ["maxX"] = 2272,
         ["maxY"] = 1568,
+        ["meleeObject"] = "R5M1",
+        ["rangedObject"] = "R5R1",
     },
     ["Map_Block_6"] = {
         ["name"] = "Map_Block_6",
@@ -50,6 +60,8 @@ JiuDou.config.regions = {
         ["minY"] = -3104,
         ["maxX"] = 7168,
         ["maxY"] = 1408,
+        ["meleeObject"] = "R6M1",
+        ["rangedObject"] = "R6R1",
     },
     ["Map_Block_7"] = {
         ["name"] = "Map_Block_7",
@@ -57,6 +69,8 @@ JiuDou.config.regions = {
         ["minY"] = -7392,
         ["maxX"] = -3136,
         ["maxY"] = -3584,
+        ["meleeObject"] = "R7M1",
+        ["rangedObject"] = "R7R1",
     },
     ["Map_Block_8"] = {
         ["name"] = "Map_Block_8",
@@ -64,6 +78,8 @@ JiuDou.config.regions = {
         ["minY"] = -7552,
         ["maxX"] = 2176,
         ["maxY"] = -3392,
+        ["meleeObject"] = "R8M1",
+        ["rangedObject"] = "R8R1",
     },
     ["Map_Block_9"] = {
         ["name"] = "Map_Block_9",
@@ -71,6 +87,8 @@ JiuDou.config.regions = {
         ["minY"] = -7392,
         ["maxX"] = 7104,
         ["maxY"] = -3552,
+        ["meleeObject"] = "R9M1",
+        ["rangedObject"] = "R9R1",
     },
     ["Water_1"] = {
         ["name"] = "Water_1",

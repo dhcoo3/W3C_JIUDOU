@@ -373,10 +373,6 @@ local function hero_summary(hero)
         .. "|n" .. color_text("83E4E7", record) .. "|n" .. color_text("B3C8C1", hint)
 end
 
-local function image_path(folder, rawcode)
-    return japi.AssetsImage("selectHero/" .. folder .. "/" .. string.lower(rawcode))
-end
-
 local function find_candidate_slot(rawcodes, rawcode)
     for slot, candidate_rawcode in ipairs(rawcodes or {}) do
         if candidate_rawcode == rawcode then
@@ -398,13 +394,13 @@ local function set_local_popup_content(candidates, player_state)
         ui:set_card_attribute(slot, "力量", hero.strength, string.format("+%d/级", hero.strengthGrowth))
         ui:set_card_attribute(slot, "敏捷", hero.agility, string.format("+%d/级", hero.agilityGrowth))
         ui:set_card_attribute(slot, "智力", hero.intelligence, string.format("+%d/级", hero.intelligenceGrowth))
-        ui:set_card_portrait(slot, image_path("portraits", hero.rawcode))
+        ui:set_card_portrait(slot, hero_pool.image("portraits", hero.rawcode))
 
         for skill_index, ability_rawcode in ipairs(hero.abilities) do
             local ability = ability_catalog.get(ability_rawcode)
             if ability ~= nil then
                 ui:set_skill_name(slot, skill_index, ability.name)
-                ui:set_skill_icon(slot, skill_index, image_path("skills", ability_rawcode))
+                ui:set_skill_icon(slot, skill_index, hero_pool.image("skills", ability_rawcode))
             end
         end
     end
@@ -1248,7 +1244,8 @@ function module.grant_refresh_count(player, amount)
     local remaining = player_state.refreshRemaining + amount
     local message = string.format("GRANT|%d|%d|%d|%d", current_session.id, player_id, amount, remaining)
     apply_grant(message, HOST_PLAYER_ID)
-    if sync_available then
+    -- 单人已应用发放，避免回传的旧余额覆盖随后使用的刷新次数。
+    if sync_available and #current_session.playerIds > 1 then
         sync.send_sync_data(SYNC_PREFIX, message)
     end
     return true

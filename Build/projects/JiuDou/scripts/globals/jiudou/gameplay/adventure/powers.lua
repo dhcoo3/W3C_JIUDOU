@@ -80,7 +80,7 @@ function powers.unlock(state, id)
         table.insert(state.powers, id)
         message = message .. "（已装备）"
     else
-        message = message .. "（点右侧天灾或输入 -p" .. id .. " 替换）"
+        message = message .. "（点右下天灾或输入 -p" .. id .. " 替换）"
     end
     field.notice(message, state.id)
 end
@@ -186,36 +186,65 @@ local function buff(state, name, values, expires)
     state.buffs[name] = expires
 end
 
+local STREAK_WINDOW = 5
+local STREAK_SOURCE = "adventure.fury"
+local starting_stage = {id = 0, title = "连杀中", attackSpeed = 0}
+local streak_stages = {
+    [10] = {id = 10, title = "初露锋芒", attackSpeed = 30, ring = true},
+    [30] = {id = 30, title = "势不可挡", attackSpeed = 60, ring = true},
+    [50] = {id = 50, title = "锋芒毕露", attackSpeed = 90, bursts = 1},
+    [100] = {id = 100, title = "狂热", attackSpeed = 120, ring = true, bursts = 2},
+    [200] = {id = 200, title = "横扫九域", attackSpeed = 150, bursts = 3, thunder = true},
+}
+
+function powers.streak_status(state, now)
+    if not state or state.streak <= 0 or now >= state.expires then return end
+    return state.streak, state.streakStage or starting_stage, state.expires - now, STREAK_WINDOW
+end
+
+function powers.clear_streak(state)
+    state.streak, state.expires = 0, 0
+    if state.streakStage then
+        state.streakStage = nil
+        stats.clear_source(state.hero, STREAK_SOURCE)
+    end
+end
+
+local function advance_streak(game, state, info)
+    if game.frozen or not field.alive(state.hero) then
+        powers.clear_streak(state)
+        return 0
+    end
+    if game.now >= state.expires then powers.clear_streak(state) end
+    local count = state.streak + 1
+    state.streak, state.expires = count, game.now + STREAK_WINDOW
+    local stage = streak_stages[count]
+    if not stage then return count end
+    state.streakStage = stage
+    stats.set_source(state.hero, STREAK_SOURCE, {attack_speed_percent = stage.attackSpeed})
+    field.notice(string.format("%d 连杀　%s · 攻速 +%d%%", count, stage.title, stage.attackSpeed), state.id)
+    if stage.ring then field.effect(field.fx.ring, info.x, info.y) end
+    local bursts = stage.bursts or 0
+    for i = 1, bursts do
+        local angle = 2 * math.pi * i / bursts
+        field.effect(stage.thunder and field.fx.thunderHit or field.fx.reward,
+            info.x + math.cos(angle) * 96, info.y + math.sin(angle) * 96)
+    end
+    return count
+end
+
 ---@param game table
 ---@param state table
 ---@param info table
 function powers.kill(game, state, info)
-    if game.now > state.expires then state.streak = 0 end
-    state.streak = state.streak + 1
-    state.expires = game.now + 5
     state.kills = state.kills + 1
-    local streak = state.streak
-    if streak == 10 or streak == 30 or streak == 100 then
-        local title = streak == 100 and "狂热 · 攻速提升8秒" or (streak == 30 and "势不可挡" or "初露锋芒")
-        field.notice(streak .. " 连杀　" .. title, state.id)
-        field.effect(field.fx.ring, info.x, info.y)
-        if streak == 100 then buff(state, "adventure.fury", {attack_speed_percent = 60}, game.now + 8) end
-    end
-    if streak == 50 or streak == 100 or streak == 200 then
-        local rank = streak == 200 and 3 or (streak == 100 and 2 or 1)
-        if streak ~= 100 then field.notice(streak .. (rank == 3 and " 连杀 · 横扫九域" or " 连杀 · 锋芒毕露"), state.id) end
-        for i = 1, rank do
-            local angle = 2 * math.pi * i / rank
-            field.effect(rank == 3 and field.fx.thunderHit or field.fx.reward,
-                info.x + math.cos(angle) * 96, info.y + math.sin(angle) * 96)
-        end
-    end
+    local streak = advance_streak(game, state, info)
     if owns(state,23) and every(state,"lava",linked(state,15) and 4 or 6) then
         state.attacks.lava={due=game.now,x=info.x,y=info.y,model=field.fx.fire,radius=linked(state,15) and 360 or 240,scale=7,count=1}
     end
     if linked(state,7) and every(state,"spring",8) then field.heal(state.hero, 12, "bond.spring") end
     if owns(state, 5) and state.kills % 10 == 0 then field.heal(state.hero, 6, "relic.seed") end
-    if has(state, 5) and streak % 20 == 0 and game.now >= state.nextArmy then
+    if streak > 0 and has(state, 5) and streak % 20 == 0 and game.now >= state.nextArmy then
         state.nextArmy = game.now + 12
         local unit = field.spawn(config.get_tier_units(game.tier).normalMeleeRawcode,
             info.x, info.y, game.now + 10, jass.Player(state.id))
@@ -348,7 +377,7 @@ end
 local attack_order = {"reflect", "hunt", "pierce", "ice", "bolt", "splash", "fire", "hammer", "echo",
     "frost","quake","burn","mountain","charged","shock","arrow","split","wind","lava","crystal",
     "thorn","beast","beastBolt","spirit","arcane","ancient","storm"}
-local buff_order = {"adventure.fury", "adventure.banner"}
+local BANNER_SOURCE = "adventure.banner"
 
 local function attack_origin(name, attack)
     if name == "hunt" then
@@ -366,21 +395,20 @@ function powers.stop(state)
     cancel_banner(state)
     cancel_power(state, 5)
     stats.clear_source(state.hero, "relic.collection")
-    for _, name in ipairs(buff_order) do
-        if state.buffs[name] then stats.clear_source(state.hero, name) end
-    end
+    powers.clear_streak(state)
+    if state.buffs[BANNER_SOURCE] then stats.clear_source(state.hero, BANNER_SOURCE) end
     state.attacks, state.buffs, state.banners = {}, {}, nil
 end
 
 ---@param state table
 ---@param now number
 function powers.tick(state, now)
-    for _, name in ipairs(buff_order) do
-        if state.buffs[name] and now >= state.buffs[name] then
-            stats.clear_source(state.hero, name)
-            state.buffs[name] = nil
-            if name == "adventure.banner" then state.banners = nil end
-        end
+    if state.streak > 0 and (now >= state.expires or not field.alive(state.hero)) then
+        powers.clear_streak(state)
+    end
+    if state.buffs[BANNER_SOURCE] and now >= state.buffs[BANNER_SOURCE] then
+        stats.clear_source(state.hero, BANNER_SOURCE)
+        state.buffs[BANNER_SOURCE], state.banners = nil, nil
     end
     if state.rarePending and rogue.grant_specialized(state.id) then state.rarePending=nil end
     for _, name in ipairs(attack_order) do

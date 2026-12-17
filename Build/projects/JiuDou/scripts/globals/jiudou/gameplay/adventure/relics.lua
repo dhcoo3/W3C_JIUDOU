@@ -19,9 +19,6 @@ function module.init(state, seed, ground)
     state.duplicateRelics, state.pickups, state.relic18At = 0, 0, nil
     state.proc = random.create(seed+941+state.id*97)
     state.bonds,state.bonus={},{}
-    local archive=JiuDou.platform.archive
-    -- 已入档标记供遗物面板使用。永久属性由 meta.cultivation 在开局统一投影。
-    state.saved = archive and archive.relics and archive.relics(state.id)
     state.pending = 0 -- 奇遇和祝福奖励的精英必掉次数
     for region = 1, #module.pools do
         state.misses[region] = 0

@@ -78,12 +78,28 @@ for line in io.lines("Build/projects/JiuDou/w3x/map/war3mapSkin.txt") do
     if key then assert(actual[key] == value, "bad CustomSkin mapping: " .. key) end
 end
 local shared = {}
-for _, name in ipairs({"active","body","button","chip","disabled","edge","hover","menu",
+for _, name in ipairs({"active","body","button","chip","disabled","edge","hover","hp-grid","menu",
         "notice","pressed","row","row-on","slot","track","trim"}) do
     local file = name .. ".blp"
     texture("UI\\JiuDou\\" .. file, "Build/projects/JiuDou/assets/ui/forest/" .. file)
     shared[file] = true
 end
+-- 头顶血条和左上角生命条共用 Small，不能替换公共文件，否则蓝条也会分格。
+assert(actual.SimpleHpBarConsoleSmall == "UI\\JiuDou\\hp-grid.blp")
+assert(actual.SimpleManaBarConsoleSmall ~= actual.SimpleHpBarConsoleSmall)
+local grid = assert(map:load_file(actual.SimpleHpBarConsoleSmall))
+local width, height = string.unpack("<I4I4", grid, 13)
+assert(width == 256 and height == 32)
+local row = string.unpack("<I4", grid, 29) + width * (height // 2)
+local divisions, dark = 0, false
+for x = 1, width do
+    local shade = grid:byte(row + x)
+    local separator = grid:byte(157 + 4 * shade) < 100
+    if separator and not dark then divisions = divisions + 1 end
+    dark = separator
+end
+assert(divisions == 7, "expected eight health segments")
+print("PASS segmented health bar: 8 cells")
 local bindings = 0
 for key, file in skin:gmatch("([%w]+)=UI\\JiuDou\\([%w%-]+%.blp)") do
     assert(shared[file], key .. " missing texture")
@@ -96,17 +112,26 @@ end
 print("PASS shared textures", count, "native skin bindings", bindings)
 
 local assets = {
+    combat = {
+        "jd-altar","jd-aqua","jd-army","jd-army-off","jd-ascend",
+        "jd-attributes","jd-aura","jd-banner","jd-banner-off","jd-board",
+        "jd-card","jd-domain","jd-event","jd-frost","jd-frost-off",
+        "jd-green","jd-growth","jd-hammer","jd-hammer-off","jd-heal",
+        "jd-heal-off","jd-lava","jd-lava-off","jd-line","jd-lock",
+        "jd-lotus","jd-raid","jd-raid-off","jd-relic","jd-shade",
+        "jd-spear","jd-spear-off","jd-storm","jd-wolf","jd-wolf-off",
+    },
     select_hero = {"panel-v4","card-normal-v2","card-selected-v3","timer-v2",
         "skill-detail-v2","button-refresh","button-confirm"},
-    rogue_reward = {"camp-hammer","camp-hammer-on","camp-salvage","panel","card-normal","card-selected","timer","icon-frame","button-refresh","button-confirm"},
+    rogue_reward = {"relic-current","relic-linked","relic-rim","camp-hammer","camp-hammer-on","camp-salvage","panel","card-normal","card-selected","timer","icon-frame","button-refresh","button-confirm"},
     cataclysm = {"cataclysm-title-v1"}, hud_bottom = {"forest-bottom-strip","hero-stone",
-        "stat-card","status-strip","status-rim","status-gem","status-card",
+        "stat-card","status-ready","status-harm","status-shade","status-rim","status-gem","status-card",
         "gauge","life","mana","xp","rune","rune-key","rune-learn","rune-plus","rune-lock","rune-empty"},
     hero_attributes = {"panel"}, hero_attribute_tooltip = {"panel"}, equipment_tooltip = {"panel"},
 }
 local core = assert(map:load_file("core.lua"))
 local setting = assert(map:load_file("engine\\drive\\setting.lua"))
-local kits = 0
+local kits, loaded = 0, {}
 for line in io.lines("Build/projects/JiuDou/assets/ui.lua") do
     local id = line:match('assets_ui%("jiudou_(.-)"%)')
     if id then
@@ -123,11 +148,28 @@ for line in io.lines("Build/projects/JiuDou/assets/ui.lua") do
             texture(key, "Build/vendor/assets/" .. key)
             assert(setting:find(key:gsub("\\","\\\\"),1,true), key .. " missing alias")
         end
+        if id == "rogue_reward" then
+            local icons = {}
+            for i=1,36 do
+                local key = "war3mapUI\\"..kit..string.format("\\assets\\relic-%02d.blp",i)
+                texture(key, "Build/vendor/assets/" .. key, 256)
+                assert(setting:find(key:gsub("\\","\\\\"),1,true), key .. " missing alias")
+                local data = map:load_file(key)
+                assert(not icons[data], key .. " duplicate")
+                icons[data] = true
+            end
+            print("PASS 36 unique relic icons, 256x256 BLP1, all mip levels")
+        end
+        loaded[id] = true
         kits = kits + 1
         print("PASS",kit,#(assets[id] or {}))
     end
 end
-assert(kits >= 11 and count >= 34, "incomplete UI kit")
+for _,id in ipairs({"select_hero","combat","rogue_reward","hud_bottom","cataclysm","hero_attributes",
+    "hero_attribute_tooltip","equipment_tooltip","skill_tooltip"}) do
+    assert(loaded[id], "missing kit: "..id)
+end
+assert(not loaded.special_count and not loaded.arthas_counter and count >= 34, "legacy counter or incomplete UI kit")
 local function image(file, size)
     local key = "war3mapImage\\selectHero\\" .. file .. ".blp"
     texture(key, "Build/vendor/assets/" .. key, size)

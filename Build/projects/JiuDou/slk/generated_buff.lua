@@ -227,3 +227,13 @@ slk_buff({
     ["TargetArt"] = "",
     ["Buffart"] = "war3mapImage\\selectHero\\skills\\a0e3.blp",
 })
+
+slk_buff({
+    ["_id_force"] = "B0N3",
+    ["_parent"] = "Bslo",
+    ["Bufftip"] = "贯日迟滞",
+    ["Buffubertip"] = "受到贯日箭影响，移动速度降低 50%，持续 2 秒。",
+    ["race"] = "other",
+    ["TargetArt"] = "Abilities\\Spells\\Human\\Slow\\SlowTarget.mdl",
+    ["Buffart"] = "ReplaceableTextures\\CommandButtons\\BTNSlow.blp",
+})

@@ -112,6 +112,10 @@ mock("equipment.instance", {
     get_by_item = function(v) assert(v == item) return eq end,
 })
 local build = snapshot(0)
+for id=0,2 do
+    local row,live=snapshot(id),contribution.live(id)
+    assert(row.kills==live.kills and row.damage==live.damage and row.specialization==live.spec)
+end
 assert(build.heroCode == "H0N0" and build.branch == 1 and build.awakened and build.specialization == "万箭齐发")
 assert(build.routeIds[2] == 2 and build.blessings[1] == 2 and build.blessingKeys[1] == "fire")
 assert(build.breakthroughs == 3 and build.sacrifices == 2 and build.elapsed == 37)

@@ -3,6 +3,7 @@
 local root = "Build/projects/JiuDou/scripts/globals/jiudou/"
 local function noop() end
 local hero, enemy = {owner=0}, {owner=12}
+local second_hero = {owner=1}
 J = {Common={
     GetUnitX=function() return 0 end, GetUnitY=function() return 0 end,
     GetPlayerId=function(id) return id end, GetOwningPlayer=function(u) return u.owner end,
@@ -11,15 +12,27 @@ J = {Common={
 dofile(root .. "core/00_namespace.lua")
 dofile(root .. "core/40_random.lua")
 local sources, hits, heals = {}, {}, 0
+local other_sources, streak_writes, streak_effects = {}, 0, {}
 local notices, army = {}, 0
 JiuDou.publish("gameplay.monster.config", {get_tier_units=function() return {normalMeleeRawcode="n000"} end})
 JiuDou.publish("gameplay.hero.stats", {
-    set_source=function(u,key,value) assert(u==hero) sources[key]=value end,
-    clear_source=function(u,key) assert(u==hero) sources[key]=nil end,
+    set_source=function(u,key,value)
+        assert(u==hero or u==second_hero)
+        local target = u == hero and sources or other_sources
+        target[key] = value
+        if key == "adventure.fury" then streak_writes = streak_writes + 1 end
+    end,
+    clear_source=function(u,key)
+        assert(u==hero or u==second_hero)
+        local target = u == hero and sources or other_sources
+        target[key] = nil
+    end,
 })
 JiuDou.publish("gameplay.adventure.field", {
+    alive=function(u) return not u.dead end,
     notice=function(text,id) if id==0 then notices[#notices+1]=text end end,
-    effect=noop, fx={bolt="bolt",hit="hit",wolf="wolf",fire="fire",ice="ice"},
+    effect=function(art) if art then streak_effects[art]=(streak_effects[art] or 0)+1 end end,
+    fx={bolt="bolt",hit="hit",wolf="wolf",fire="fire",ice="ice",ring="ring",reward="reward",thunderHit="thunder"},
     spawn=function(_,_,_,expiry,owner)
         assert(owner==0 and expiry==11)
         army=army+1
@@ -65,7 +78,7 @@ for pair,name in ipairs({"二次闪电","穿云追击","岩甲反击"}) do
     assert(powers.result(state).bonds==name and #state.relics==3)
     assert(sources["relic.collection"])
     for i=1,100 do powers.kill(game,state,{kind="normal",x=0,y=0}) end
-    assert(sources["adventure.fury"].attack_speed_percent==60)
+    assert(sources["adventure.fury"].attack_speed_percent==120)
     game.now=10
     powers.tick(state,10)
     powers.kill(game,state,{kind="normal",x=0,y=0})
@@ -73,6 +86,42 @@ for pair,name in ipairs({"二次闪电","穿云追击","岩甲反击"}) do
     powers.stop(state)
     assert(next(sources)==nil)
     print("PASS "..name.." / persistent / duplicate / streak / cleanup")
+end
+
+do
+    local function participant(id, unit)
+        return {id=id, hero=unit, streak=0, expires=0, kills=0, buffs={}, powers={}, relics={}, attacks={}}
+    end
+    local first, second = participant(0, hero), participant(1, second_hero)
+    local match = {now=0, players={first, second}}
+    local info = {kind="normal", x=0, y=0}
+    local stages = {[10]=30, [30]=60, [50]=90, [100]=120, [200]=150}
+    local attack_speed = 0
+    streak_writes, streak_effects = 0, {}
+    for count=1,201 do
+        powers.kill(match, first, info)
+        attack_speed = stages[count] or attack_speed
+        local kills, stage, time, window = powers.streak_status(first, match.now)
+        assert(kills==count and stage.attackSpeed==attack_speed and time==5 and window==5)
+        assert((sources["adventure.fury"] and sources["adventure.fury"].attack_speed_percent or 0)==attack_speed)
+        assert(not other_sources["adventure.fury"] and second.streak==0)
+    end
+    assert(streak_writes==5 and streak_effects.ring==3 and streak_effects.reward==3 and streak_effects.thunder==3)
+    for _=1,10 do powers.kill(match, second, info) end
+    assert(other_sources["adventure.fury"].attack_speed_percent==30)
+    match.now = 4.75
+    powers.kill(match, first, info)
+    local kills, stage, time = powers.streak_status(first, match.now)
+    assert(kills==202 and stage.id==200 and time==5)
+    powers.tick(second, 5)
+    assert(second.streak==0 and not other_sources["adventure.fury"] and sources["adventure.fury"])
+    hero.dead = true
+    powers.kill(match, first, info)
+    assert(first.streak==0 and first.kills==203 and not sources["adventure.fury"])
+    hero.dead = nil
+    match.frozen = true
+    powers.kill(match, first, info)
+    assert(first.streak==0 and first.kills==204)
 end
 
 -- 八种可夺取天灾都要发放触发提示。第九只的双封印走单独的反制充能。
@@ -117,7 +166,7 @@ powers.tick(state,3)
 assert(#hits==4 and hits[3].model=="hit" and hits[4].model=="fire")
 equip({3,5,6})
 for _=1,19 do powers.kill(game,state,{kind="normal",x=0,y=0}) end
-assert(army==0 and heals==0 and not next(sources))
+assert(army==0 and heals==0 and sources["adventure.fury"].attack_speed_percent==30 and not sources["adventure.banner"])
 powers.kill(game,state,{kind="elite",x=0,y=0})
 assert(army==1 and heals==1 and sources["adventure.banner"].attack_speed_percent==25)
 powers.tick(state,9)

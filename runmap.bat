@@ -13,6 +13,15 @@ if not "%~2"=="" goto :usage
 
 set "MODE=%~1"
 if "%MODE%"=="" set "MODE=-t!"
+set "LOCAL_GM="
+if /I "%MODE%"=="gm" (
+    set "LOCAL_GM=launch"
+    set "MODE=-t!"
+)
+if /I "%MODE%"=="gm!" (
+    set "LOCAL_GM=pack"
+    set "MODE=-t!"
+)
 
 if not exist "%XLIK%" (
     echo [error] xlik.exe not found: "%XLIK%"
@@ -45,9 +54,20 @@ pushd "%ROOT%Build"
 "%XLIK%" run JiuDou "%MODE%"
 set "EXIT_CODE=%ERRORLEVEL%"
 popd
-endlocal & exit /b %EXIT_CODE%
+if not "%EXIT_CODE%"=="0" exit /b %EXIT_CODE%
+if not defined LOCAL_GM exit /b 0
+pushd "%ROOT%"
+if not exist "outputs\JiuDou-GM" mkdir "outputs\JiuDou-GM"
+if not exist ".codex_tmp\gm" mkdir ".codex_tmp\gm"
+"Build\vendor\w3x2lni\bin\w3x2lni-lua.exe" tools/gm/build.lua
+set "EXIT_CODE=%ERRORLEVEL%"
+popd
+if not "%EXIT_CODE%"=="0" exit /b %EXIT_CODE%
+if not "%LOCAL_GM%"=="launch" exit /b 0
+powershell.exe -NoProfile -ExecutionPolicy RemoteSigned -File "%ROOT%tools\gm\launch.ps1"
+exit /b %ERRORLEVEL%
 
 :usage
-echo Usage: %~nx0 [mode]
+echo Usage: %~nx0 [mode or gm or gm!]
 echo        %~nx0 run JiuDou [mode]
 exit /b 1

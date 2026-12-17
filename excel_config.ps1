@@ -364,7 +364,8 @@ function Read-ExcelObjectTable {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][string]$SheetName,
-        [Parameter(Mandatory = $true)][string]$IdField
+        [Parameter(Mandatory = $true)][string]$IdField,
+        [switch]$AllowEmpty
     )
 
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) {
@@ -457,7 +458,7 @@ function Read-ExcelObjectTable {
             $sections[$idText] = $entry
         }
 
-        if ($sections.Count -eq 0) {
+        if ($sections.Count -eq 0 -and -not $AllowEmpty) {
             throw "Excel 配置表不包含数据：$Path / $SheetName"
         }
         return [pscustomobject]@{

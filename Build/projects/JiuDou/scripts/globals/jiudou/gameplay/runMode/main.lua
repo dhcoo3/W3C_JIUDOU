@@ -158,7 +158,7 @@ local function start_pve_staged(selection, hero_results, monster_seed)
         end
     end)
     table.insert(tasks, function()
-        if not rogue.start(hero_results, monster_seed) then
+        if not rogue.start(hero_results, monster_seed, selection.category == config.CATEGORY_PVE and #hero_results > 1) then
             print("肉鸽系统未能启动或已经启动")
         end
     end)

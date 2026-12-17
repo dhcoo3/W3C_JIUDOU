@@ -1,4 +1,5 @@
 [CustomSkin]
+SimpleHpBarConsoleSmall=UI\JiuDou\hp-grid.blp
 ConsoleTexture01=UI\Console\Human\HumanUITile01
 ConsoleTexture02=UI\Console\Human\HumanUITile02
 ConsoleTexture03=UI\Console\Human\HumanUITile03

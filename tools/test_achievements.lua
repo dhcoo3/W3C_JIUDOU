@@ -18,14 +18,18 @@ local sample=catalog.encode({[1]=true,[2]=true},{[1]=true})
 local row={deaths=0,occupied=9,catalog=sample,powers={1,4,8}}
 local all,added=rules.preview(0,20,5,row)
 assert(all==4095-32 and #added==11 and not rules.has(all,6))
-local dmg,hp,n=rules.bonus(all)
-assert(dmg==150 and hp==200 and n==11)
+local stats,n,power=rules.bonus(all)
+assert(n==11 and power==350 and not stats.damage_reduction_percent)
 local same,none=rules.preview(all,20,100,row)
 assert(same==all and #none==0)
 local full=rules.dual(all)
 assert(full==4095 and rules.dual(full)==4095)
-local a,b,count=rules.bonus(full)
-assert(a==200 and b==200 and count==12)
+local a,count,total=rules.bonus(full)
+assert(total==400 and count==12)
+local expected={attack=20,basic_attack_bonus_percent=2,skill_crit_damage_percent=5,skill_damage_percent=2,
+    attack_speed_percent=3,damage_reduction_percent=1,basic_crit_percent=1,health_amplification_percent=2,
+    health=200,moveSpeed=5,armor=5,basic_crit_damage_percent=5}
+for stat,value in pairs(expected) do assert(a[stat]==value and rules.format(stat,value):find("+"..value,1,true)) end
 local invalid=rules.preview(0,0,nil,{catalog="broken",bondCount=5,powers={1,1,8}})
 assert(invalid==0)
 assert(rules.preview(0,0,4,{deaths=1,occupied=2,powers={2,3}})==0)
@@ -59,8 +63,8 @@ local function begin(stage)
     for i=1,9 do data.killed[i]=true end
     for id=0,1 do
         profiles[id]={mode="test",runId=run,started=true,playing=true,selected=stage,
-            startTime=1700000000+serial,event={period=0,count=0},heroes={points={0,0,0,0}},
-            cleared=stage-1,achievements=db[id] or 0,account={wins=0,xp=0},canSaveAccount=true,book=""}
+            startTime=1700000000+serial,event={period=0,count=0},heroes={xp={0,0,0,0}},
+            cleared=stage-1,achievements=db[id] or 0,account={wins=0,xp=0},canSaveAccount=true}
         results[id]={heroCode="H0W0",branch=1,deaths=1,occupied=0,catalog="",powers={}}
     end
     return data
@@ -78,7 +82,7 @@ results[0].deaths,results[0].catalog,results[0].powers=0,sample,{8,2,1}
 results[0].occupied,results[1].occupied=3,3
 local r=commit(data)
 assert(r.achievementSubmitted and r.achievementAdded==5 and writes[0]==1)
-assert(r.achievementDamageGain==75 and r.achievementLifeGain==75)
+assert(r.achievementGains.attack==20 and r.achievementGains.armor==5 and r.achievementGains.moveSpeed==5)
 assert(r.achievementNames:find("初破九王") and r.achievementNames:find("全身而退"))
 assert(db[0]==1+4+8+512+1024 and db[1]==1+512)
 assert(cultivation.describe(profiles[0]).achievementCount==0)
@@ -94,7 +98,7 @@ assert(not rules.has(db[0],6) and not rules.has(db[1],6))
 assert(not settlement.commit_event("old",0))
 assert(settlement.commit_event(run,0) and rules.has(db[0],6))
 assert(not settlement.commit_event(run,0) and writes[0]==2)
-assert(results[0].receipt.achievementAdded==6 and results[0].receipt.achievementDamageGain==125)
+assert(results[0].receipt.achievementAdded==6 and results[0].receipt.achievementGains.damage_reduction_percent==1)
 assert(settlement.claim_seal(run,1) and settlement.reward_accepted("seal",run,1))
 assert(rules.has(db[1],6) and rules.has(db[1],10))
 local stale=run

@@ -217,6 +217,41 @@ hit("native",10,true,false,{})
 assert(not next(hits))
 hit("native",10,true)
 assert(hits["equipment.PASSIVE_ATTACK_PROC"] == 1 and hits["equipment.AUTO_THUNDER_PROC"] == 1)
+do
+    local transaction = game("equipment/transaction")
+    local rawcode = weapon.rawcode
+    local a,b,c,d = rawcode:byte(1,4)
+    weapon.item.id = ((a * 256 + b) * 256 + c) * 256 + d
+    jass.GetItemTypeId = function(item) return item.id end
+    jass.UnitRemoveItem = function(unit, item)
+        for slot = 0, 5 do if unit.slots[slot] == item then unit.slots[slot] = nil end end
+    end
+    jass.RemoveItem = function(item) item.removed = true end
+
+    local stone = {}
+    hero.slots[1] = stone
+    weapon.forgeRank, weapon.artifact = 3, true
+    local companion = gear("ARMOR",5)
+    weapon.comboSetId, weapon.comboPieceId = "FLAME_HEART", "FLAME_1"
+    companion.comboSetId, companion.comboPieceId = "FLAME_HEART", "FLAME_2"
+    hero.slots[2] = companion.item
+    assert(equipment.refresh(hero))
+    local expected = stats.get_source(hero, "equipment")
+    local _, remaining = auto.cooldown_view(hero, "auto", weapon.uid, weapon.autoSkillId, "on_attack_hit")
+    assert(remaining > 0)
+    assert(transaction.absorb(hero, 1, stone, 0, weapon.uid))
+    assert(stone.removed and equipment.refresh(hero))
+    assert(#store.get_equipment_instances(hero) == 1 and store.get_effective_equipment(hero)[2] == weapon)
+    assert(JiuDou.gameplay.equipment.combo.piece_count(store.get_effective_equipment(hero), "FLAME_HEART") == 2)
+    for key, value in pairs(expected) do
+        assert(stats.get_source(hero, "equipment")[key] == value)
+    end
+    hit("native",10,true)
+    assert(hits["equipment.PASSIVE_ATTACK_PROC"] == 2 and hits["equipment.AUTO_THUNDER_PROC"] == 1)
+    for _ = 1, math.ceil(remaining * 4) do tick() end
+    hit("native",10,true)
+    assert(hits["equipment.PASSIVE_ATTACK_PROC"] == 3 and hits["equipment.AUTO_THUNDER_PROC"] == 2)
+end
 local function equip_heals(u)
     u.slots = {}
     for k = 0,1 do

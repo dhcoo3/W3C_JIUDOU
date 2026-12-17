@@ -58,7 +58,9 @@ load_module("core/30_resource")
 load_module("core/85_lifecycle")
 local life,events=JiuDou.core.lifecycle,JiuDou.core.events
 local abilities=load_module("../config/equipment").statAbilities
-load_module("../config/units")
+for _, name in ipairs({"units","regions","abilities","buffs","boss_affixes"}) do
+    load_module("../config/"..name)
+end
 local projector=load_module("gameplay/hero/attribute/native_projector")
 local places={}
 for i,code in ipairs(abilities.healthIncrease) do places[projector.rawcode_to_integer(code)]=10^(i-1) end
@@ -67,7 +69,8 @@ function j.SetUnitAbilityLevel(u,ability,level)
     return level
 end
 JiuDou.core.timer={every=function(_,callback) step=callback return {} end}
-JiuDou.publish("gameplay.monster.config",{get_variant_rawcode=id})
+load_module("gameplay/runMode/config")
+load_module("gameplay/monster/config")
 JiuDou.publish("gameplay.hero.stats",{refresh=noop,get_basic_attack_bonus_percent=function() return 0 end})
 JiuDou.publish("gameplay.evolution.main",{boss_damage_percent=function() return 0 end})
 local damage=load_module("gameplay/combat/damage")
@@ -112,7 +115,7 @@ local function start(n)
     life.begin("bonus")
     entries,heroes,ended,units,fx,revives,serial,seat={},{},0,{},{},0,0,0
     paid={seal={},event={}}
-    summary={category="PVE",runId=codec.run_id(1700000000,777,"bonus"),stage=1,
+    summary={category="PVE",runId=codec.run_id(1700000000,777,"bonus"),stage=1,modeId=1,level=1,
         outcome="WIN",kills=9,players={},elapsed=1799}
     for i=0,n-1 do
         local u=j.CreateUnit(i,nil,0,0)

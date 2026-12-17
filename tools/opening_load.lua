@@ -14,18 +14,20 @@ core.events.on("game.running",function(data)
 end)
 local function fill()
     local group,normal=j.CreateGroup(),{}
-    local config=api.monster.config
-    local tier=config.get_tier_units(1)
     local function raw(code)
-        local a,b,c,d=config.get_variant_rawcode(code):byte(1,4)
+        local a,b,c,d=code:byte(1,4)
         return ((a*256+b)*256+c)*256+d
     end
-    local melee,ranged=raw(tier.normalMeleeRawcode),raw(tier.normalRangedRawcode)
+    local ordinary={}
+    for _,block in ipairs(api.monster.config.BLOCKS) do
+        ordinary[raw(block.region.meleeObject)]=true
+        ordinary[raw(block.region.rangedObject)]=true
+    end
     j.GroupEnumUnitsInRange(group,0,0,13000,nil)
     j.ForGroup(group,function()
         local unit=j.GetEnumUnit()
         local id=j.GetUnitTypeId(unit)
-        if (id==melee or id==ranged) and j.GetWidgetLife(unit)>0.405 then
+        if ordinary[id] and j.GetWidgetLife(unit)>0.405 then
             normal[#normal+1]=unit
         end
     end)

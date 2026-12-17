@@ -198,13 +198,14 @@ function track(k,keys,held=false,osc=false){
  if(held){const v=keys.find(e=>e[0]>=95).slice(1);const l=k==='KMTA';const alt=osc?v.map(x=>x*(l?.58:.83)):v;full=[[0,...alt],[200,...v],[300,...v],[700,...alt],[1100,...v],[1200,...v],[1320,...(l?[0]:v)],[1680,...(l?[0]:v)]]}
  return cat(k,u(full.length,1,none),full.map(([t,...a])=>cat(u(t),f(...a))))
 }
-function encode(name,parts,held=false){
- const ex=f(1050,-680,-680,-300,680,680,700)
- const seq=[['Birth',0,200],['Stand',300,1100],['Death',1200,1680]].map(([s,a,b])=>cat(fixed(s,80),u(a,b,0,+(s!=='Stand'),0,0),ex))
+function encode(name,parts,held=false,birthEnd=200){
+ const ex=f(1050,-680,-680,-300,680,680,birthEnd===200 ? 700 : 960)
+ const seq=[['Birth',0,birthEnd],['Stand',300,1100],['Death',1200,1680]].map(([s,a,b])=>cat(fixed(s,80),u(a,b,0,+(s!=='Stand'),0,0),ex))
  const mats=[],geo=[],bones=[]
  parts.forEach(({name,mode,alpha,scale,v,ids},i)=>{
    let n=v.length
-   mats.push(rec(u(i,0),'LAYS',u(1),rec(u(mode,0x91,0,none,0),f(1),track('KMTA',alpha,held,i>0))))
+   const opacity = parts[i].opacity || track('KMTA',alpha,held,i>0)
+   mats.push(rec(u(i,0),'LAYS',u(1),rec(u(mode,0x91,0,none,0),f(1),opacity)))
    geo.push(rec('VRTX',u(n),v.map(([x,y,z])=>f(x,y,z)),'NRMS',u(n),v.map(()=>f(0,0,1)),
      'PTYP',u(1,4),'PCNT',u(1,ids.length),'PVTX',u(ids.length),h(...ids),
      'GNDX',u(n),Buffer.alloc(n),'MTGC',u(1,1),'MATS',u(1,i),u(i,0,4),ex,u(3),ex,ex,ex,
@@ -263,6 +264,88 @@ function phoenix(p,r,z){
  p.sprite(12,[0,0,z],r*.35,r*.49,.84)
  p.poly(11,[[0,0,z-r*.23],[-.09*r,0,z],[0,0,z+.17*r],[.07*r,0,z]])
 }
+
+function flameTrail(length, width, sparkCount, height, vertical = false) {
+ const outer = new Part('Outer flame', 4, [[0,.48],[100,.68],[480,0]], steady)
+ const inner = new Part('White-hot flame', 4, [[0,.62],[100,.87],[480,0]], steady)
+ const embers = new Part('Embers', 4, [[0,.24],[100,.84],[480,0]], steady)
+ const point = (distance, sideways, azimuth) => vertical
+   ? [sideways * cos(azimuth), sideways * sin(azimuth), distance]
+   : [-distance, sideways * cos(azimuth), height + sideways * sin(azimuth)]
+ for (let azimuth of [0, PI / 2]) {
+  const cross = vertical ? [cos(azimuth), sin(azimuth), 0] : [0, cos(azimuth), sin(azimuth)]
+  for (let side of [-1, 1]) {
+   const position = t => point(length * t, side * width * (.5 + .32 * sin(t * TAU)) * sin(t * PI), azimuth)
+   const thickness = t => width * pow(1 - t, 1.3) * (.72 + .28 * cos(3 * PI * t))
+   for (let segment = 0; segment < 10; segment++) {
+    const from = segment / 10, to = (segment + 1) / 10
+    const head = position(from), tail = position(to)
+    const a = mul(cross, thickness(from)), b = mul(cross, thickness(to))
+    outer.poly(6, [add(head, mul(a, -1)), add(head, a), add(tail, b), add(tail, mul(b, -1))],
+      [[0, from], [1, from], [1, to], [0, to]])
+   }
+  }
+  inner.ray(7, point(0, 0, azimuth), point(length * .79, 0, azimuth), width * .41, .05, cross)
+  inner.ray(5, point(length * .14, 0, azimuth), point(length * .94, 0, azimuth), width * .19, .05, cross)
+ }
+ for (const progress of [.10, .28, .47, .63]) {
+  const size = width * (1.72 - progress)
+  const span = length * (.25 - progress * .12)
+  const center = point(length * progress, width * sin(progress * TAU) * .32, 0)
+  outer.sprite(1, center, vertical ? size : span, vertical ? span : size, vertical ? PI / 2 : .8)
+ }
+ for (let i = 0; i < sparkCount; i++) {
+  const progress = .14 + .83 * rand(), azimuth = TAU * rand()
+  const offset = width * (.4 + 1.1 * rand()) * sin(progress * PI)
+  const size = width * (.075 + .12 * rand())
+  embers.sprite(i % 3 === 0 ? 12 : 10, point(length * progress, offset, azimuth),
+    size * 1.85, size, PI / 3, azimuth)
+ }
+ return [outer, inner, embers]
+}
+
+function fallingFire(milliseconds, startHeight, tailLength, width, sparks) {
+ const parts = flameTrail(tailLength, width, sparks, 0, true)
+ const core = parts[1]
+ for (const azimuth of [0, PI / 2]) {
+  core.sprite(12, [0, 0, 9], width * .92, width * 1.2, PI / 2, azimuth)
+  core.sprite(1, [0, 0, 18], width * 1.65, width * 2.5, PI / 2, azimuth)
+ }
+ const transform = (tag, keys) => cat(tag, u(keys.length, 1, none),
+   keys.map(([time, ...values]) => cat(u(time), f(...values))))
+ for (const part of parts) {
+  part.move = transform('KGTR', [
+   [0, 0, 0, startHeight], [Math.round(milliseconds * .46), 0, 0, startHeight * .69],
+   [milliseconds, 0, 0, 6], [300, 0, 0, 6], [1680, 0, 0, 6]
+  ])
+  part.opacity = transform('KMTA', [
+   [0, .36], [Math.round(milliseconds * .17), .84], [milliseconds, .92],
+   [300, 0], [1100, 0], [1200, 0], [1680, 0]
+  ])
+ }
+ return parts
+}
+
+if (process.argv[2] === '--houyi-trails') {
+ const output = path.resolve(process.argv[3] || path.join(dir, 'war3mapModelNew', 'houyi-fire-preview'))
+ fs.mkdirSync(output, { recursive: true })
+ texName = 'jdv_flare.blp'
+ const models = [
+  ['shot', projectileParts('shot', 33).concat(flameTrail(94, 8, 5, 0)), true, 200],
+  ['quill', projectileParts('quill', 86).concat(flameTrail(142, 12, 7, 68)), true, 200],
+  ['q_tail', flameTrail(236, 19, 13, 68), true, 200],
+  ['r_dive', fallingFire(150, 400, 148, 24, 9), false, 150],
+  ['r_finish', fallingFire(280, 610, 245, 40, 18), false, 280],
+ ]
+ for (const [id, parts, held, birthEnd] of models) {
+  const name = 'jdv_' + id
+  const bytes = encode(name, parts, held, birthEnd)
+  fs.writeFileSync(path.join(output, name + '.mdx'), bytes)
+  console.log(name, bytes.length)
+ }
+ return
+}
+
 write('war3mapTextures',texName,atlas())
 save('bolt',thunder());save('rime',frost())
 {
@@ -365,7 +448,7 @@ for(let id of ['zone','lane']){
  }
  save(id,[base,glow],true)
 }
-function projectile(id,n){
+function projectileParts(id,n){
  const gold=new Part('Fire',4,alpha,steady),core=new Part('Feather',2,alpha,steady)
  for(let a of [0,PI/2]){
   let axis=[0,cos(a),sin(a)]
@@ -381,7 +464,10 @@ function projectile(id,n){
  gold.sprite(12,[n*.32,0,0],n*.41,n*.52,.85)
  // Only the native basic attack missile receives height from the engine.
  if(id!=='shot')for(const part of [core,gold])for(const vertex of part.v)vertex[2]+=68
- save(id,[core,gold],true)
+ return [core,gold]
+}
+function projectile(id,n){
+ save(id,projectileParts(id,n),true)
 }
 projectile('shot',33);projectile('quill',86)
 for(let id of ['day','zenith']){

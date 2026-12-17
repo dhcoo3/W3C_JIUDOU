@@ -170,6 +170,17 @@ local function low_health(hero)
     return life > 0.405 and life * 2 < maximum
 end
 
+function module.hud_status(hero)
+    local state = states[hero]
+    if not state then return end
+    local max_hits = evolution.awakened(hero, "H0B0") and evolution.CHARGE_HITS or nil
+    local level = ability_level(hero, B3_ID)
+    local armor,regen
+    if level>0 and low_health(hero) then armor,regen = module.endurance(level) end
+    return math.max(0, (state.roarUntil or 0) - now), state.roarReduction, max_hits,
+        state.hits or 0, state.empowered and evolution.branch(hero, "H0B0") == 2, state.lowBonus, armor, regen
+end
+
 local function update_low_bonus(hero, state, bonus)
     if bonus == state.lowBonus then return end
     if bonus > 0 then
@@ -232,7 +243,7 @@ local function on_damaged(report)
     if report.kind ~= "native" or not heroes[hero] or not is_alive(hero) then return end
     if not report.source or not jass.IsUnitEnemy(report.source, jass.GetOwningPlayer(hero)) then return end
     mitigate(hero, report)
-    if not evolution.awakened(hero) then return end
+    if ability_level(hero, B1_ID) <= 0 or not evolution.awakened(hero, "H0B0") then return end
     local state = state_for(hero)
     if state.hits == evolution.CHARGE_HITS then return end
     state.hits = (state.hits or 0) + 1
@@ -269,7 +280,7 @@ local function cast_bull_q(hero)
     local state = state_for(hero)
     local amount = scaled_damage(hero, "A0B1", "", level)
     local radius = (runtime.area or JiuDou.config.abilities.A0B1.Area[level]) + skill_value(hero, "A0B1", "area_add")
-    if state.hits == evolution.CHARGE_HITS and evolution.awakened(hero) then
+    if state.hits == evolution.CHARGE_HITS and evolution.awakened(hero, "H0B0") then
         state.hits = 0
         charge(hero, radius, amount)
     else
@@ -285,7 +296,7 @@ local function bull_counterattack(hero)
     local state = state_for(hero)
     if now < (state.cooldowns.A0B4 or 0) then return end
     state.cooldowns.A0B4 = now + math.max(0, tonumber(runtime.procCooldown) or 0)
-    local branch = evolution.branch(hero)
+    local branch = evolution.branch(hero, "H0B0")
     local radius = (runtime.procArea or 250) + evolution.area_bonus(hero, "A0B4")
         + skill_value(hero, "A0B4", "proc_radius_add")
     local amount = scaled_damage(hero, "A0B4", "proc", level)
@@ -333,6 +344,7 @@ local function register_events()
         local hero = jass.GetTriggerUnit()
         if not heroes[hero] then return end
         local ability = jass.GetSpellAbilityId()
+        if ability_level(hero, ability) <= 0 then return end
         if ability == B1_ID then cast_bull_q(hero)
         elseif ability == B2_ID then cast_roar(hero) end
     end)
@@ -343,7 +355,7 @@ local function register_events()
     if runtime_scope then runtime_scope:own(function() bus.off(hit) end) end
 end
 
-function module.start(hero_results)
+function module.start(hero_results, borrowing)
     if started then return false end
     runtime_scope = lifecycle and lifecycle.acquire("rogue.skills.hero_damage", function()
         for _, hero in ipairs(hero_order) do update_low_bonus(hero, states[hero], 0) end
@@ -354,10 +366,10 @@ function module.start(hero_results)
     B1_ID, B4_ID = rawcode_to_integer("A0B1"), rawcode_to_integer("A0B4")
     B2_ID, B3_ID = rawcode_to_integer("A0B2"), rawcode_to_integer("A0B3")
     for _, result in ipairs(hero_results or {}) do
-        if result.unit ~= nil and result.hero and result.hero.rawcode == "H0B0" then
+        if result.unit ~= nil and result.hero and (borrowing or result.hero.rawcode == "H0B0") then
             heroes[result.unit] = true
             hero_order[#hero_order + 1] = result.unit
-            damage_service.register_target(result.unit)
+            if result.hero.rawcode == "H0B0" then damage_service.register_target(result.unit) end
             state_for(result.unit)
         end
     end
@@ -371,9 +383,22 @@ function module.start(hero_results)
                 update_low_bonus(change.hero, state, 0)
             end
         end)
+        local switched = events.on("skill.copy_switched", function(change)
+            local hero, code = change.hero, change.from
+            if not heroes[hero] then return end
+            local state = state_for(hero)
+            if code == "A0B1" then state.hits = 0 end
+            if code == "A0B2" then state.roarUntil, state.roarReduction = nil, nil end
+            if code == "A0B3" then update_low_bonus(hero, state, 0) end
+            if code == "A0B4" then state.empowered = false end
+            for index = #state.echoes, 1, -1 do
+                if state.echoes[index].origin:find(code, 1, true) then table.remove(state.echoes, index) end
+            end
+        end)
         if runtime_scope then runtime_scope:own(function()
             events.off(token)
             events.off(reset)
+            events.off(switched)
         end) end
     end
     if next(heroes) then clock_timer = timer_service.every(0.25, update_defense, runtime_scope) end

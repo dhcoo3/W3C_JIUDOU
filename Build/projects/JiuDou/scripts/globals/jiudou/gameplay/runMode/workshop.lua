@@ -6,9 +6,8 @@ local game,ui
 local prefix="JD_Camp"
 local kit="jiudou_rogue_reward:camp_"
 local bg="UI\\JiuDou\\row.blp"
-local chip,active="UI\\JiuDou\\chip.blp","UI\\JiuDou\\active.blp"
+local chip="UI\\JiuDou\\chip.blp"
 local gold,teal,muted="|cfff6d48b","|cff83e4e7","|cffb3c8c1"
-local labels={[2]="突破",[3]="奇遇"}
 local positions={[2]="growth",[3]="event"}
 local function release_space()
     if not ui.forgeX then return end
@@ -29,7 +28,7 @@ local function place_body(body,forge)
     end
 end
 local function button(name,parent,x,y,w,h,callback)
-    local b=UIButton(kit..name,parent,{_hasMark=false,_hasBorder=false})
+    local b=UIButton(kit..name,parent,{_highlightFdfName=false,_hasMark=false,_hasBorder=false})
         :relation(UI_ALIGN_LEFT_TOP,parent,UI_ALIGN_LEFT_TOP,x,-y):size(w,h):texture(w<0.110 and chip or bg):fontSize(10)
     b:onEvent(eventKind.uiLeftClick,callback)
     return b
@@ -55,11 +54,14 @@ local function close()
     local combat=UIKit("jiudou_combat")
     combat:release_drawer(ui)
     combat:sidebar(ui.body,false)
+    ui.growth:show(false)
+    if ui.tabs[ui.tab] then ui.tabs[ui.tab]:paint_entry(false) end
     ui.tab,ui.current,ui.key,ui.uid=0,nil,nil,nil
 end
 
 function panel.open(tab,slot)
     if not ui then return end
+    if tab==2 and not ui.tabs[2]:isShow() then return end
     if tab==0 then return close() end
     local uid
     if tab==1 then
@@ -72,15 +74,16 @@ function panel.open(tab,slot)
     UIKit("jiudou_combat"):open_drawer(ui,close)
     ui.slot,ui.uid=slot or 0,uid
     ui.tab,ui.current,ui.key=tab,nil,nil
-    ui.body:show(false)
+    UIKit("jiudou_combat"):sidebar(ui.body,false)
+    ui.growth:show(false)
     place_body(ui.body,tab==1)
 end
 
 local function send(index)
-    if not ui or not ui.current or not ui.body:isShow() then return end
+    if not ui or not ui.current or not (ui.tab==2 and ui.growth or ui.body):isShow() then return end
     local page=ui.current
     local option=page.options[index]
-    if not option then return end
+    if not option or (ui.tab==2 and option.disabled) then return end
     local data={game.token,ui.tab,page.revision,index,ui.slot}
     if ui.tab==1 then
         if page.uid~=ui.uid or equipment_uid(selected_hero(),ui.slot)~=ui.uid then return close() end
@@ -112,7 +115,74 @@ function panel.over_hammer(slot)
     return ui and ui.hammers[slot] and ui.hammers[slot]:isInside()
 end
 
+-- 独立的破境面板。卡片与祭献复用原有报价版本及同步入口。
+local function growth_view(root)
+    local art="war3mapUI\\jiudou_combat\\assets\\jd-"
+    local function place(kind,key,parent,x,y,w,h)
+        return kind(kit..key,parent,{_hasMark=false,_hasBorder=false,_highlightFdfName=false})
+            :adaptive(true):size(w,h):relation(UI_ALIGN_CENTER,parent,UI_ALIGN_CENTER,x,y)
+    end
+    local panelRoot=UIBackdrop(kit.."growth",root):adaptive(true):size(0.399,0.226)
+        :relation(UI_ALIGN_CENTER,UIGame,UI_ALIGN_CENTER,0,0.035):texture(art.."ascend.blp"):show(false)
+    panelRoot:block(true)
+    local function text(name,y,w,size)
+        return place(UIText,name,panelRoot,0,y,w,0.019):fontSize(size)
+    end
+    local heading=text("breakTitle",0.080,0.225,13)
+    local info=text("breakInfo",0.032,0.290,10)
+    local exit=place(UIButton,"breakExit",panelRoot,0.156,0.080,0.043,0.021)
+    place(UIText,"breakClose",exit,0,0,0.041,0.016):fontSize(9):text("关闭")
+    exit:onEvent(eventKind.uiLeftClick,close)
+    local nodes,cards={},{}
+    for i=1,5 do
+        local x=(i-3)*0.054
+        if i<5 then
+            place(UIBackdrop,"phaseLine"..i,panelRoot,x+0.027,0.055,0.036,0.002):texture(art.."line.blp")
+        end
+        nodes[i]=place(UIText,"phase"..i,panelRoot,x,0.055,0.036,0.017):fontSize(11)
+    end
+    local circle=place(UIBackdrop,"circle",panelRoot,0,-0.011,0.069,0.069):texture(art.."lotus.blp")
+    local route=text("route",-0.052,0.355,9)
+    local pay=place(UIButton,"pay",panelRoot,0,-0.078,0.192,0.031)
+        :texture("UI\\JiuDou\\row-on.blp"):fontSize(9)
+    pay:onEvent(eventKind.uiLeftClick,function() send(1) end)
+    for i,symbol in ipairs({"growth","domain","lotus"}) do
+        local b=place(UIButton,"card"..i,panelRoot,(i-2)*0.116,-0.037,0.108,0.110):texture(art.."card.blp")
+        local glow=place(UIBackdrop,"light"..i,b,0,0.020,0.076,0.075):texture(art.."aura.blp"):alpha(115):show(false)
+        place(UIBackdrop,"symbol"..i,b,0,0.022,0.041,0.045):texture(art..symbol..".blp")
+        local name=place(UIText,"choice"..i,b,0,-0.009,0.098,0.017):fontSize(11)
+        local detail=place(UIText,"benefit"..i,b,0,-0.031,0.098,0.029):fontSize(9)
+        b:onEvent(eventKind.uiEnter,function() glow:show(true) end)
+        b:onEvent(eventKind.uiLeave,function() glow:show(false) end)
+        b:onEvent(eventKind.uiLeftClick,function() send(i) end)
+        cards[i]=function(option)
+            b:show(option~=nil)
+            if option then
+                name:text(gold..option.label.."|r")
+                detail:text((option.detail or ""):gsub("，","|n"))
+            end
+        end
+    end
+    function panelRoot:render(page)
+        heading:text(gold..page.title.."|r")
+        info:text(teal..page.info.."|r")
+        for i,node in ipairs(nodes) do
+            local color=i<=page.count and gold or (page.pending and not page.paid and i==page.count+1) and teal or muted
+            node:text(color..i.."|r")
+        end
+        circle:show(not page.pending)
+        route:show(not page.pending):text(page.history~="" and page.history or "25 级后继续积累经验，每次突破可选一次强化")
+        local item=page.options[1]
+        pay:show(not page.pending and item~=nil)
+        if not page.pending and item then pay:text(gold..item.label.."|r|n"..item.detail) end
+        for i,draw in ipairs(cards) do draw(page.pending and page.options[i] or nil) end
+    end
+    return panelRoot
+end
+
 local function build()
+    local bottom=UIKit("jiudou_hud_bottom")
+    if bottom.prepare then bottom:prepare() end
     local root=UIBackdrop(kit.."root",UIGame)
         :relation(UI_ALIGN_LEFT_BOTTOM,UIGame,UI_ALIGN_LEFT_BOTTOM,0.006,0.2475)
         :size(0.045,0.021):show(false)
@@ -126,6 +196,8 @@ local function build()
     local body=UIBackdrop(kit.."body",root)
         :size(0.222,0.22):texture("UI\\JiuDou\\body.blp"):show(false)
     ui.body=body
+    ui.tabs[2]:show(false)
+    ui.growth=growth_view(root)
     place_body(body,false)
     ui.heading=button("heading",body,0.004,0.003,0.214,0.022,function() panel.open(0) end)
     ui.hint=UIText(kit.."hint",body):size(0.209,0.024):fontSize(9)
@@ -161,22 +233,23 @@ local function render(id,elapsed)
     local event=api.adventure.challenge.view(id)
     local rogue=api.rogue.state.get_by_hero(hero)
     local busy=(rogue and rogue.currentOffer) or api.evolution.main.pending(id)
-    if elapsed>=12 and not busy and not combat:drawer_open() and progress and progress.pending and ui.seen~=progress.revision then
+    local unlocked=progress and progress.unlocked==true
+    ui.tabs[2]:show(not not unlocked)
+    if ui.tab==2 and not unlocked then close() end
+    if unlocked and not busy and not combat:drawer_open() and progress and progress.pending and ui.seen~=progress.revision then
         panel.open(2)
     end
     if ui.tab==2 and progress and progress.pending then ui.seen=progress.revision end
     for i=2,3 do
         local b=ui.tabs[i]
-        b:show(elapsed>=12)
         local cue=(i==2 and progress and progress.pending) or (i==3 and event and event.pending)
-        local text=(i==ui.tab and teal or (cue and gold or muted))..labels[i].."|r"
-        if ui[i]~=text then b:texture((i==ui.tab or cue) and active or chip):text(text) ui[i]=text end
+        b:paint_entry(i==ui.tab,nil,false,cue)
     end
     if ui.tab==0 then return end
     local page=ui.tab==1 and api.equipment.forge.view(id,ui.slot)
         or (ui.tab==2 and progress) or (ui.tab==3 and event)
     if ui.tab==1 and (not page or page.uid~=ui.uid) then return close() end
-    combat:sidebar(ui.body,not not page)
+    if ui.tab==2 then ui.growth:show(true) else combat:sidebar(ui.body,not not page) end
     if not page then ui.current=nil return end
     ui.current=page
     local parts={ui.tab,page.revision,ui.slot,page.title,page.info}
@@ -184,6 +257,7 @@ local function render(id,elapsed)
     local key=table.concat(parts,"/")
     if ui.key==key then return end
     ui.key=key
+    if ui.tab==2 then return ui.growth:render(page) end
     ui.heading:texture("UI\\JiuDou\\notice.blp"):text(gold..page.title.."|r    "..teal.."收起|r")
     ui.hint:text(muted..page.info.."|r")
     local top=0.051

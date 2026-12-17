@@ -109,6 +109,10 @@ local function combine(a, at, uid, b, bt, other, result)
     consume(second.item)
     instance.refresh_inventory(a)
     if b ~= a then instance.refresh_inventory(b) end
+    -- busy 时屏蔽原生拾取回调。提交后记录两份材料和已核实入包的成品。
+    instance.record_acquired(a, first)
+    instance.record_acquired(b, second)
+    instance.record_acquired(a, result)
     return true
 end
 
@@ -143,6 +147,32 @@ end
 
 function module.exchange(...)
     return run(exchange, ...)
+end
+
+local function absorb(hero, stone_slot, stone, slot, uid)
+    local equipment = checked(hero, slot, uid)
+    if instance.get_inventory_owner(hero) ~= hero or not equipment or not stone
+        or instance.get_item_in_slot(hero, stone_slot) ~= stone or stone == equipment.item then
+        return false, "所选物品已变化"
+    end
+    local item = equipment.item
+    jass.UnitRemoveItem(hero, item)
+    if instance.get_item_in_slot(hero, slot) == item then return false, "装备无法移出" end
+    jass.UnitRemoveItem(hero, stone)
+    if instance.get_item_in_slot(hero, stone_slot) == stone then
+        put_back(hero, item)
+        instance.refresh_inventory(hero)
+        return false, "吞噬石无法移出"
+    end
+    consume(item)
+    jass.RemoveItem(stone)
+    instance.retain_absorbed(hero, equipment)
+    instance.refresh_inventory(hero)
+    return true
+end
+
+function module.absorb(...)
+    return run(absorb, ...)
 end
 
 JiuDou.publish("gameplay.equipment.transaction", module)

@@ -24,6 +24,19 @@ local function request(kind, code, id, key, value, amount)
     return call("RequestExtra" .. kind .. "Data", code, j.Player(id), key, value, false, amount or 0, 0, 0)
 end
 
+-- 仅供本地战况显示，不用于存档主键或游戏判定。
+function M.hud_identity(id)
+    local player=j.Player(id)
+    local name=call("DzAPI_Map_GetPlayerUserName",player)
+    if type(name)~="string" or name=="" then name=request("String",81,id) end
+    if type(name)~="string" or name=="" then name=j.GetPlayerName(player) end
+    local level=call("DzAPI_Map_GetMapLevel",player)
+    if not level then level=request("Integer",3,id) end
+    level=tonumber(level)
+    return name,level and level>0 and level or "—"
+end
+
+
 local function allowed()
     if not state.test or not state.pve or state.ended or rawget(_G, "JDTestLog") or rawget(_G, "QABranch") then
         return false

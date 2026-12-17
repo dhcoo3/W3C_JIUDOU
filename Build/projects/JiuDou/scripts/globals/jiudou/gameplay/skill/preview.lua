@@ -12,11 +12,11 @@ local skill_damage = JiuDou.module("gameplay.combat.skill_damage")
 local evolution = JiuDou.module("gameplay.evolution.main")
 local houyi = JiuDou.module("gameplay.rogue.skills.houyi")
 local bull = JiuDou.module("gameplay.rogue.skills.hero_damage")
+local cooldown = JiuDou.module("gameplay.skill.cooldown")
 
 local module = {}
 
 local REDUCTION_KEYS = {
-    cooldown = {"skill_cooldown_reduction_percent", "cooldown_reduction_percent"},
     mana = {"skill_mana_cost_reduction_percent", "mana_cost_reduction_percent"},
 }
 
@@ -144,13 +144,13 @@ local function apply_percent_reduction(base, reduction, decimals)
     return math.max(0, math.floor(scaled * factor + 0.5) / factor)
 end
 
---- 统一计算有效冷却时间，未来冷却减少属性只需写入统一修正键。
+--- 主动冷却与施法结算共用同一缩减比例。被动触发间隔按原值显示。
 ---@param hero unit
 ---@param rawcode string
 ---@param base number
 ---@return number cooldown
 function module.calculate_effective_cooldown(hero, rawcode, base)
-    return apply_percent_reduction(base, get_reduction_percent(hero, rawcode, "cooldown"), 2)
+    return cooldown.supports(rawcode) and cooldown.seconds(hero, base) or base
 end
 
 --- 统一计算有效蓝耗，未来蓝耗减少属性只需写入统一修正键。
@@ -185,6 +185,8 @@ local function calculate_component(hero, rawcode, runtime, spec, level)
     local bonus = common_damage_bonus(hero)
     if rawcode == "A0N3" and spec.bonus_key == "proc_damage_percent_add" then
         bonus = bonus + houyi.mark_bonus(hero)
+    elseif rawcode == "A0N2" and spec.hundredth_key == "damageMultiplierHundredth" then
+        bonus = bonus + safe_rogue_skill_value(hero, rawcode, "damage_percent_add")
     elseif spec.bonus_key ~= nil then
         bonus = bonus + safe_rogue_skill_value(hero, rawcode, spec.bonus_key)
     end
@@ -201,12 +203,17 @@ local function calculate_component(hero, rawcode, runtime, spec, level)
     elseif rawcode == "A0E2" then key = spec.tenth_key == "boltDamageMultiplierTenth" and "bolt_power" or "storm_power"
     end
     if key then value = math.floor(value * (100 + safe_rogue_skill_value(hero, rawcode, key)) / 100) end
+    if rawcode == "A0W4" then
+        value = skill_damage.apply_percent_bonus(value, safe_rogue_skill_value(hero, "A0W2", "clone_power"))
+    end
     local label = spec.label
     if rawcode == "A0N1" then label = "每箭每程"
+    elseif rawcode == "A0N2" then label = "金乌每击"
+    elseif rawcode == "A0E4" then label = "食尸鬼每击"
     elseif rawcode == "A0B4" then label = "普通反击"
     elseif rawcode == "A0E2" and spec.tenth_key == "boltDamageMultiplierTenth" then
-        local fires = evolution.branch(hero) == 2 or safe_rogue_skill_value(hero, rawcode, "expiry_bolt_count_add") > 0
-        if evolution.awakened(hero) then
+        local fires = evolution.branch(hero, "H0E0") == 2 or safe_rogue_skill_value(hero, rawcode, "expiry_bolt_count_add") > 0
+        if evolution.awakened(hero, "H0E0") then
             label = fires and "单支冰箭 / 单次冰爆" or "单次冰爆"
         elseif not fires then
             return nil
@@ -229,17 +236,21 @@ local function build_damages(hero, rawcode, runtime, level)
         end
     end
     if rawcode == "A0N1" and damages[1] then
-        local wing = evolution.branch(hero) == 1
+        local wing = evolution.branch(hero, "H0N0") == 1
         local bonus = safe_rogue_skill_value(hero, rawcode, wing and "wing_power" or "return_power")
         if bonus > 0 then
             damages[1].label = "基础箭"
             table.insert(damages, {label = wing and "扇射侧箭" or "主箭回程",
                 value = math.floor(damages[1].value * (100 + bonus) / 100)})
         end
-    elseif rawcode == "A0B4" and evolution.branch(hero) == 2 and damages[1] then
+    elseif rawcode == "A0E4" and safe_rogue_skill_value(hero, rawcode, "frost_wyrm_count_add") > 0 then
+        local amount = skill_damage.calculate_hundredth(hero, runtime.frostWyrmDamageAttribute or "primary",
+            runtime.frostWyrmDamageMultiplierHundredth, common_damage_bonus(hero))
+        table.insert(damages, {label = "冰霜巨龙每击", value = amount})
+    elseif rawcode == "A0B4" and evolution.branch(hero, "H0B0") == 2 and damages[1] then
         local heavy = 200 + safe_rogue_skill_value(hero, rawcode, "heavy_power")
         table.insert(damages, {label = "蓄势反击", value = math.floor(damages[1].value * heavy / 100)})
-    elseif rawcode == "A0W2" and (evolution.branch(hero) == 2 or evolution.awakened(hero)) then
+    elseif rawcode == "A0W2" and (evolution.branch(hero, "H0W0") == 2 or evolution.awakened(hero, "H0W0")) then
         local r = rogue_config.get_skill_runtime("H0W0", "A0W4")
         local amount = skill_damage.calculate(hero, r.summonDamageAttribute, r.summonDamageMultiplierTenth,
             common_damage_bonus(hero))
@@ -285,6 +296,7 @@ local function build_range(hero, rawcode, runtime, ability, level)
         area = area + safe_rogue_skill_value(hero, rawcode, "area_add")
     end
     if rawcode == "A0N1" then area = runtime.damageRadius
+    elseif rawcode == "A0N2" then area = nil
     elseif rawcode == "A0N3" then
         local _, radius = houyi.mark_bonus(hero)
         area = radius
@@ -309,10 +321,13 @@ local function describe_skill(hero, rawcode, runtime, level, fallback)
         local extra, rounds, fan, returns = houyi.q_pattern(hero)
         local hit = returns and "主箭去回各命中一次，侧箭各命中一次。" or "每支箭对同一目标最多命中一次。"
         local marks = ability_level(hero, "A0N3") > 0 and "本次施法每个目标只结算一次日痕。" or "学习金乌灼痕后可附加日痕。"
-        return string.format("每轮 %d 支箭，共 %d 轮。", 1 + extra + (fan and 2 or 0), rounds) .. hit .. marks
+        local slow = string.format("直接命中使敌人移动速度降低 %d%%，持续 %g 秒。", runtime.slowPercent,
+            runtime.slowDurationHundredths / 100)
+        return string.format("每轮 %d 支箭，共 %d 轮。", 1 + extra + (fan and 2 or 0), rounds) .. hit .. slow .. marks
     elseif rawcode == "A0N2" then
-        return string.format("连续射出 %d 支箭，每支最多弹射 %d 次。",
-            runtime.projectileCount + bonus("projectile_count_add"), runtime.bounceCount + bonus("bounce_count_add"))
+        local marks = ability_level(hero, "A0N3") > 0 and "每次命中附加一层日痕。" or "学习金乌灼痕后，每次命中附加一层日痕。"
+        return string.format("召唤 2 只金乌绕身飞行 %g 秒。每只每 %g 秒向附近敌人发射一枚金羽，命中后造成伤害。",
+            runtime.durationHundredths / 100, runtime.attackIntervalHundredths / 100) .. marks
     elseif rawcode == "A0N3" then
         return string.format("普攻与技能叠加日痕，持续 %d 秒。满 %d 层引爆，目标减速 %d%%。",
             runtime.duration, runtime.maxStacks, runtime.slowPercent)
@@ -324,8 +339,9 @@ local function describe_skill(hero, rawcode, runtime, level, fallback)
     elseif rawcode == "A0W2" then
         return "突进至可行走的落点，对周围敌人造成伤害。"
     elseif rawcode == "A0W3" then
-        return string.format("每次攻击叠加战意，最多 %d 层。每层提高 %d%% 重击率，持续 %d 秒。",
-            runtime.maxStacks, list_value(runtime.critPerStack, level) + bonus("crit_per_stack_add"),
+        return string.format("普攻命中叠加战意，最多 %d 层。本技能基础暴击率 %d%%，每层增加 %d 个百分点，持续 %d 秒。暴击时附加伤害。",
+            runtime.maxStacks, list_value(runtime.critChance, level),
+            list_value(runtime.critPerStack, level) + bonus("crit_per_stack_add"),
             runtime.duration + bonus("duration_add"))
     elseif rawcode == "A0W4" then
         return string.format("击杀时有 %d%% 概率召出 %d 名猴兵，持续 %d 秒。",
@@ -337,7 +353,7 @@ local function describe_skill(hero, rawcode, runtime, level, fallback)
             text = text .. string.format("眩晕半径仍为 %d。", abilities.A0B1.Area[level])
         end
         if bonus("echo_multiplier_tenth") > 0 then text = text .. "0.5 秒后在落点追加余震。" end
-        if evolution.awakened(hero) then
+        if evolution.awakened(hero, "H0B0") then
             local _, hits = bull.status(hero)
             text = text .. string.format("冲撞蓄力 %d/%d，最远 %d，每名敌人只命中一次。",
                 hits, evolution.CHARGE_HITS, evolution.CHARGE_RANGE)
@@ -359,7 +375,7 @@ local function describe_skill(hero, rawcode, runtime, level, fallback)
             .. (bull.can_mitigate() and string.format("额外减伤 %d%%，与怒吼合计上限 %d%%。", reduction, bull.REDUCTION_CAP)
                 or "当前平台不支持额外减伤。")
     elseif rawcode == "A0B4" then
-        local next_hit = evolution.branch(hero) == 2 and bull.status(hero) and "下次命中触发蓄势。" or ""
+        local next_hit = evolution.branch(hero, "H0B0") == 2 and bull.status(hero) and "下次命中触发蓄势。" or ""
         return "遭到攻击时践踏周围敌人。" .. next_hit
             .. (bonus("echo_multiplier_tenth") > 0 and "命中后 0.5 秒追加震荡。" or "")
     elseif rawcode == "A0E1" then
@@ -375,8 +391,11 @@ local function describe_skill(hero, rawcode, runtime, level, fallback)
     elseif rawcode == "R0E4" then
         return "献祭最近的一只食尸鬼并回复生命，最后一只消失后恢复召唤技能。"
     elseif rawcode == "A0E4" then
-        return string.format("召唤 %d 名食尸鬼，持续 %d 秒。再次施放献祭最近的一只并回复生命。",
-            list_value(runtime.summonCount, level) + bonus("summon_count_add"), list_value(runtime.summonDuration, level))
+        local army = string.format("%d 只食尸鬼", list_value(runtime.summonCount, level) + bonus("summon_count_add"))
+        local frost_wyrms = bonus("frost_wyrm_count_add")
+        if frost_wyrms > 0 then army = army .. string.format("和 %d 只冰霜巨龙", frost_wyrms) end
+        return string.format("召唤 %s，持续 %d 秒。再次施放献祭最近的一只食尸鬼并回复生命。",
+            army, list_value(runtime.summonDuration, level))
     end
     return fallback
 end
@@ -430,6 +449,14 @@ function module.build(hero, rawcode)
     end
     local current_level = math.min(max_level, ability_level(hero, rawcode))
     local levels = {}
+    local skills = JiuDou.gameplay and JiuDou.gameplay.rogue and JiuDou.gameplay.rogue.skills
+    local provider
+    if skills and hero_rawcode == "H0M0" then
+        provider = skills.mozi
+    elseif skills and (hero_rawcode == "H0Z0" or hero_rawcode == "H0L0" or hero_rawcode == "H0C0") then
+        provider = skills.trio
+    end
+    local description
 
     for level = 1, max_level do
         local base_cooldown = runtime.procCooldown or metric_value(runtime, ability, "cooldown", "Cool", level)
@@ -438,13 +465,24 @@ function module.build(hero, rawcode)
         local entry = {
             level = level,
             damages = build_damages(hero, rawcode, runtime, level),
-            cooldown = base_cooldown ~= nil
-                and module.calculate_effective_cooldown(hero, rawcode, base_cooldown) or nil,
+            cooldown = base_cooldown,
             mana_cost = base_mana ~= nil
                 and module.calculate_effective_mana_cost(hero, rawcode, base_mana) or nil,
             range = distance,
             area = area,
         }
+        if provider and provider.preview then
+            local actual = provider.preview(hero, rawcode, level)
+            if actual then
+                for _, key in ipairs({"damages", "range", "area", "cooldown", "mana_cost"}) do
+                    if actual[key] ~= nil then entry[key] = actual[key] end
+                end
+                if level == math.max(1, current_level) then description = actual.description end
+            end
+        end
+        if entry.cooldown ~= nil then
+            entry.cooldown = module.calculate_effective_cooldown(hero, rawcode, entry.cooldown)
+        end
         table.insert(levels, entry)
     end
 
@@ -454,7 +492,7 @@ function module.build(hero, rawcode)
         name = ability.Name or rawcode,
         current_level = current_level,
         max_level = max_level,
-        description = describe_skill(hero, rawcode, runtime, math.max(1, current_level),
+        description = description or describe_skill(hero, rawcode, runtime, math.max(1, current_level),
             description_value(ability.SelectUbertip or ability.Ubertip or ability.Tip, math.max(1, current_level))),
         evolution = evolution.describe(jass.GetPlayerId(jass.GetOwningPlayer(hero)), rawcode),
         levels = levels,

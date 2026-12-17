@@ -133,10 +133,10 @@ mock("rogue.runtime", {create = function() return {
 } end})
 mock("rogue.ui.popup", setmetatable({show = function(callbacks) popup = callbacks return true end},
     {__index = function() return noop end}))
-for _, name in ipairs({"debug", "skills.arthas", "skills.wukong", "skills.houyi", "skills.hero_damage"}) do
+for _, name in ipairs({"debug", "skills.arthas", "skills.wukong", "skills.houyi", "skills.hero_damage", "skills.trio", "skills.mozi"}) do
     mock("rogue." .. name, {start = noop})
 end
-for _, name in ipairs({"monster/random", "equipment/instance", "equipment/generator", "equipment/passive",
+for _, name in ipairs({"selectHero/data/hero_pool", "rogue/skills/trial_paths", "monster/random", "equipment/instance", "equipment/generator", "equipment/passive",
         "equipment/combo", "equipment/stats", "equipment/sync", "equipment/drop", "equipment/pickup",
         "equipment/transaction", "equipment/merge", "equipment/main", "courier/fusion_protocol", "courier/main",
         "mysteryShop/box_result", "mysteryShop/sync", "mysteryShop/main", "rogue/talents", "rogue/config", "rogue/attribute",

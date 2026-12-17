@@ -26,14 +26,25 @@ local slow_dummies = {}
 local Q_RAWCODE, W_RAWCODE, E_RAWCODE, R_RAWCODE = "A0N1", "A0N2", "A0N3", "A0N4"
 local Q_ID, W_ID, E_ID, R_ID = nil, nil, nil, nil
 local SLOW_DUMMY_ID = nil
+local Q_SLOW_DUMMY_ID = nil
 local Q_VISUAL_DUMMY_ID = nil
+local W_BIRD_ID = nil
+local CROW_FORM_ID = nil
+local INVULNERABLE_ID = nil
 local SUN_BOW_ID = nil
 local Q_TICK_SECONDS = 0.03
 local Q_REPEAT_SECONDS = 0.15
+local W_TICK_HUNDREDTHS = 5
+local W_ORBIT_RADIUS = 170
+local W_ORBIT_PERIOD = 240
+local W_PROJECTILE_STEP = 1800 * W_TICK_HUNDREDTHS / 100
+local W_PROJECTILE_LIFETIME = 125
 local FAN_ANGLE = math.pi / 12
 local HIT_MODEL = "war3mapModel\\jdv_spark.mdx"
 local TURN_MODEL = "war3mapModel\\jdv_return.mdx"
-local NORMAL_ARROW_MODEL = "war3mapModel\\jdv_trace.mdx"
+local Q_TRAIL_MODEL = "war3mapModel\\jdv_q_tail.mdx"
+local R_TRAIL_MODEL = "war3mapModel\\jdv_r_dive.mdx"
+local R_FINAL_TRAIL_MODEL = "war3mapModel\\jdv_r_finish.mdx"
 local MARK_MODEL = "war3mapModel\\jdv_day.mdx"
 local IMPACT_MODEL = "war3mapModel\\jdv_burst.mdx"
 
@@ -90,18 +101,6 @@ local function play_effect(path, x, y)
     if type(jass.AddSpecialEffect) ~= "function" then return end
     local effect = jass.AddSpecialEffect(path, x, y)
     if effect ~= nil and type(jass.DestroyEffect) == "function" then jass.DestroyEffect(effect) end
-end
-
-local function play_arrow(path, from_x, from_y, to_x, to_y)
-    local dx, dy = to_x - from_x, to_y - from_y
-    local length = math.sqrt(dx * dx + dy * dy)
-    local steps = math.min(6, math.ceil(length / 176))
-    local angle = math.deg(math.atan(dy, dx))
-    for i = 1, steps do
-        local fraction = (i - 0.5) / steps
-        field.effect(path, from_x + fraction * dx, from_y + fraction * dy, angle)
-    end
-    play_effect(HIT_MODEL, to_x, to_y)
 end
 
 local function destroy_effect(effect)
@@ -168,11 +167,11 @@ local function remove_dummy_later(dummy, seconds)
     end)
 end
 
-local function apply_native_slow(hero, target)
-    if SLOW_DUMMY_ID == nil or type(jass.CreateUnit) ~= "function" or not is_alive(target) then return end
-    local dummy = jass.CreateUnit(jass.GetOwningPlayer(hero), SLOW_DUMMY_ID, jass.GetUnitX(target), jass.GetUnitY(target), 0)
-    if dummy == nil then return end
-    if type(jass.IssueTargetOrder) == "function" then jass.IssueTargetOrder(dummy, "cripple", target) end
+local function apply_native_slow(hero, target, dummy_id, order)
+    if dummy_id == nil or type(jass.CreateUnit) ~= "function" or not is_alive(target) then return end
+    local dummy = jass.CreateUnit(jass.GetOwningPlayer(hero), dummy_id, jass.GetUnitX(target), jass.GetUnitY(target), 0)
+    if dummy == nil or dummy == 0 then return end
+    if type(jass.IssueTargetOrder) == "function" then jass.IssueTargetOrder(dummy, order, target) end
     remove_dummy_later(dummy, 1.20)
 end
 
@@ -229,7 +228,7 @@ local function explode_mark(hero, target, level, cast)
         end
     end
     for _, victim in ipairs(sorted_enemies(hero, x, y, area)) do damage_target(hero, victim, amount, "skill.A0N3") end
-    apply_native_slow(hero, target)
+    apply_native_slow(hero, target, SLOW_DUMMY_ID, "cripple")
 end
 
 local function add_day_mark(hero, target, cast_hits, cast)
@@ -279,6 +278,7 @@ local function destroy_q_arrow_visual(arrow)
     if arrow == nil or arrow.visualFinished then return end
     arrow.visualFinished = true
     if arrow.effect ~= nil then destroy_effect(arrow.effect) end
+    destroy_effect(arrow.trail)
     if arrow.dummy ~= nil and type(jass.RemoveUnit) == "function" then jass.RemoveUnit(arrow.dummy) end
     if arrow.timer ~= nil then
         if type(jass.PauseTimer) == "function" then jass.PauseTimer(arrow.timer) end
@@ -287,11 +287,26 @@ local function destroy_q_arrow_visual(arrow)
     end
 end
 
+local function remove_w_birds(cast)
+    for _, bird in ipairs(cast.birds) do jass.RemoveUnit(bird.unit) end
+    cast.birds = {}
+end
+
+local function clear_r_trail(impact)
+    if impact.timer then
+        timer_service.cancel(impact.timer)
+        impact.timer = nil
+    end
+    destroy_effect(impact.trail)
+    impact.trail = nil
+end
+
 local function cancel_cast(hero, cast)
     if cast == nil or cast.finished then return end
     cast.finished = true
     destroy_effect(cast.ring)
     cast.ring = nil
+    for _, impact in ipairs(cast.impacts or {}) do clear_r_trail(impact) end
     if cast.timer ~= nil then
         if type(jass.PauseTimer) == "function" then jass.PauseTimer(cast.timer) end
         if type(jass.DestroyTimer) == "function" then jass.DestroyTimer(cast.timer) end
@@ -303,7 +318,16 @@ local function cancel_cast(hero, cast)
         for _, arrow in ipairs(arrows) do destroy_q_arrow_visual(arrow) end
         cast.arrows = {}
     end
-    state_for(hero).casts[cast] = nil
+    local state = state_for(hero)
+    if state.sunbirds == cast then
+        state.sunbirds = nil
+        remove_w_birds(cast)
+        for _, shot in ipairs(cast.projectiles) do
+            if shot.unit then jass.RemoveUnit(shot.unit) end
+        end
+        cast.projectiles = {}
+    end
+    state.casts[cast] = nil
 end
 
 local function finish_q_arrow(cast, arrow)
@@ -378,6 +402,9 @@ local function q_damage_arrow(arrow, distance)
             local split = arrow.wing and cast.split and not arrow.split
             local tx, ty = jass.GetUnitX(target), jass.GetUnitY(target)
             local dealt = damage_target(cast.hero, target, amount, "skill.A0N1")
+            if dealt and not cast.finished then
+                apply_native_slow(cast.hero, target, Q_SLOW_DUMMY_ID, "slow")
+            end
             if dealt and not cast.finished and (brand or split) then
                 if split then arrow.split = true end
                 flash(IMPACT_MODEL, tx, ty, 0.30)
@@ -405,6 +432,9 @@ local function fire_q_arrow(cast, origin_x, origin_y, dx, dy, offset)
         arrow.dummy = jass.CreateUnit(jass.GetOwningPlayer(cast.hero), Q_VISUAL_DUMMY_ID,
             origin_x, origin_y, q_facing_degrees(dx, dy))
         style_arrow(arrow)
+        if arrow.dummy and arrow.dummy ~= 0 and jass.AddSpecialEffectTarget then
+            arrow.trail = jass.AddSpecialEffectTarget(Q_TRAIL_MODEL, arrow.dummy, "origin")
+        end
     end
     if type(jass.CreateTimer) ~= "function" or type(jass.TimerStart) ~= "function" then
         q_damage_arrow(arrow, 0)
@@ -470,22 +500,17 @@ local function fire_q_round(cast)
 end
 
 function module.q_pattern(hero)
-    local branch = evolution.branch(hero)
+    local branch = evolution.branch(hero, "H0N0")
     local count = math.max(0, math.min(3, skill_value(hero, Q_RAWCODE, "projectile_count_add")))
     local rounds = 1 + math.max(0, skill_value(hero, Q_RAWCODE, "repeat_count_add"))
     return count, rounds, branch == 1, branch == 2
 end
 
-local function cast_q(hero)
+-- 预览与施法共用初始箭路。后续连射仍以各轮开始时的英雄位置发射。
+local function q_trajectory(hero, target_x, target_y, level)
     local q_runtime = runtime(Q_RAWCODE)
-    local level = ability_level(hero, Q_ID)
-    if level <= 0 then return end
     local start_x, start_y = jass.GetUnitX(hero), jass.GetUnitY(hero)
-    if jass.SetUnitAnimation then jass.SetUnitAnimation(hero, "spell") end
-    play_effect("war3mapModel\\jdv_sunrise.mdx", start_x, start_y)
-    local target_x = type(jass.GetSpellTargetX) == "function" and jass.GetSpellTargetX() or start_x
-    local target_y = type(jass.GetSpellTargetY) == "function" and jass.GetSpellTargetY() or start_y
-    local dx, dy = target_x - start_x, target_y - start_y
+    local dx, dy = (target_x or start_x) - start_x, (target_y or start_y) - start_y
     local length = math.sqrt(dx * dx + dy * dy)
     if length <= 0.01 then
         local facing = type(jass.GetUnitFacing) == "function" and jass.GetUnitFacing(hero) or 0
@@ -503,21 +528,48 @@ local function cast_q(hero)
     end
     local configured_range = list_value(q_runtime.range, level)
     local range = math.max(1, configured_range > 0 and configured_range or 900)
-    local speed = math.max(1, math.floor(tonumber(q_runtime.projectileSpeed) or 1500))
-    local cast = {
-        hero = hero, baseDx = dx / length, baseDy = dy / length, offsets = offsets,
-        returnMain = return_main, detonate = evolution.awakened(hero),
-        range = range, step = speed * Q_TICK_SECONDS * (1 + skill_value(hero, Q_RAWCODE, "fan_speed") / 100),
-        returnStep = speed * Q_TICK_SECONDS * (1 + skill_value(hero, Q_RAWCODE, "return_speed") / 100),
-        wingWidth = skill_value(hero, Q_RAWCODE, "wing_width"), wingPower = skill_value(hero, Q_RAWCODE, "wing_power"),
-        returnWidth = skill_value(hero, Q_RAWCODE, "return_width"), returnPower = skill_value(hero, Q_RAWCODE, "return_power"),
-        split = skill_value(hero, Q_RAWCODE, "wing_burst") > 0, brand = skill_value(hero, Q_RAWCODE, "return_brand") > 0,
+    return {
+        x = start_x, y = start_y, baseDx = dx / length, baseDy = dy / length, offsets = offsets,
+        range = range, returnMain = return_main, roundsRemaining = rounds,
+        wingWidth = skill_value(hero, Q_RAWCODE, "wing_width"),
+        returnWidth = skill_value(hero, Q_RAWCODE, "return_width"),
         damageRadius = math.max(0, math.floor(tonumber(q_runtime.damageRadius) or 100))
             + evolution.area_bonus(hero, Q_RAWCODE),
-        amount = calculate_damage(hero, q_runtime.damageAttribute, list_value(q_runtime.damageMultiplierTenth, level)),
-        marked = {}, arrows = {}, roundsRemaining = rounds,
-        hits = {}, hitUnits = {}, bursts = 0,
     }
+end
+
+function module.q_aim(hero, x, y, level)
+    local path = q_trajectory(hero, x, y, level)
+    local lines = {}
+    for _, offset in ipairs(path.offsets) do
+        local cosine, sine = math.cos(offset), math.sin(offset)
+        local dx = path.baseDx * cosine - path.baseDy * sine
+        local dy = path.baseDy * cosine + path.baseDx * sine
+        local extra = math.abs(offset) == FAN_ANGLE and path.wingWidth or 0
+        if offset == 0 and path.returnMain then extra = math.max(extra, path.returnWidth) end
+        lines[#lines + 1] = {x=path.x, y=path.y, toX=path.x + dx * path.range,
+            toY=path.y + dy * path.range, radius=path.damageRadius + extra}
+    end
+    return lines
+end
+
+local function cast_q(hero)
+    local q_runtime = runtime(Q_RAWCODE)
+    local level = ability_level(hero, Q_ID)
+    if level <= 0 then return end
+    local target_x = type(jass.GetSpellTargetX) == "function" and jass.GetSpellTargetX() or nil
+    local target_y = type(jass.GetSpellTargetY) == "function" and jass.GetSpellTargetY() or nil
+    local cast = q_trajectory(hero, target_x, target_y, level)
+    if jass.SetUnitAnimation then jass.SetUnitAnimation(hero, "spell") end
+    play_effect("war3mapModel\\jdv_sunrise.mdx", cast.x, cast.y)
+    local speed = math.max(1, math.floor(tonumber(q_runtime.projectileSpeed) or 1500))
+    cast.hero, cast.detonate = hero, evolution.awakened(hero, "H0N0")
+    cast.step = speed * Q_TICK_SECONDS * (1 + skill_value(hero, Q_RAWCODE, "fan_speed") / 100)
+    cast.returnStep = speed * Q_TICK_SECONDS * (1 + skill_value(hero, Q_RAWCODE, "return_speed") / 100)
+    cast.wingPower, cast.returnPower = skill_value(hero, Q_RAWCODE, "wing_power"), skill_value(hero, Q_RAWCODE, "return_power")
+    cast.split, cast.brand = skill_value(hero, Q_RAWCODE, "wing_burst") > 0, skill_value(hero, Q_RAWCODE, "return_brand") > 0
+    cast.amount = calculate_damage(hero, q_runtime.damageAttribute, list_value(q_runtime.damageMultiplierTenth, level))
+    cast.marked, cast.arrows, cast.hits, cast.hitUnits, cast.bursts = {}, {}, {}, {}, 0
     state_for(hero).casts[cast] = true
     fire_q_round(cast)
     if not cast.finished and cast.roundsRemaining > 0 and type(jass.CreateTimer) == "function" then
@@ -526,61 +578,152 @@ local function cast_q(hero)
     end
 end
 
-local function next_bounce_target(hero, source, range, hit_targets)
-    for _, target in ipairs(sorted_enemies(hero, jass.GetUnitX(source), jass.GetUnitY(source), range)) do
-        if not hit_targets[handle_id(target)] then return target end
-    end
-    return nil
+local function w_attackable(hero, target)
+    return is_alive(target) and is_enemy(hero, target) and ability_level(target, INVULNERABLE_ID) == 0
+        and not (jass.IsUnitHidden and jass.IsUnitHidden(target))
+        and not (jass.IsUnitType and jass.UNIT_TYPE_MAGIC_IMMUNE
+            and jass.IsUnitType(target, jass.UNIT_TYPE_MAGIC_IMMUNE))
 end
 
-local function fire_w_arrow(cast)
-    local hero = cast.hero
-    local target = cast.target
-    if not is_alive(target) or not is_enemy(hero, target) then
-        target = sorted_enemies(hero, jass.GetUnitX(hero), jass.GetUnitY(hero), cast.range)[1]
+local function distance_squared(unit, x, y)
+    local dx, dy = jass.GetUnitX(unit) - x, jass.GetUnitY(unit) - y
+    return dx * dx + dy * dy
+end
+
+local function w_target(cast, bird, hero_x, hero_y, bird_x, bird_y)
+    if w_attackable(cast.hero, bird.target)
+        and distance_squared(bird.target, hero_x, hero_y) <= cast.range * cast.range then
+        return bird.target
     end
-    if target == nil then return end
-    local hit_targets = {}
-    local from_x, from_y = jass.GetUnitX(hero), jass.GetUnitY(hero)
-    local bounce = 0
-    while target ~= nil and bounce <= cast.bounceCount do
-        local to_x, to_y = jass.GetUnitX(target), jass.GetUnitY(target)
-        play_arrow(NORMAL_ARROW_MODEL, from_x, from_y, to_x, to_y)
-        damage_target(hero, target, cast.amount, "skill.A0N2")
-        add_day_mark(hero, target, cast.marked)
-        hit_targets[handle_id(target)] = true
-        from_x, from_y = to_x, to_y
-        target = next_bounce_target(hero, target, cast.bounceRange, hit_targets)
-        bounce = bounce + 1
+    local nearest, nearest_distance = nil, math.huge
+    for _, target in ipairs(sorted_enemies(cast.hero, hero_x, hero_y, cast.range)) do
+        local distance = distance_squared(target, bird_x, bird_y)
+        if distance < nearest_distance and w_attackable(cast.hero, target) then
+            nearest, nearest_distance = target, distance
+        end
+    end
+    return nearest
+end
+
+local function launch_w_projectile(cast, bird, target, x, y)
+    local facing = q_facing_degrees(jass.GetUnitX(target) - x, jass.GetUnitY(target) - y)
+    local height = jass.GetUnitFlyHeight and jass.GetUnitFlyHeight(bird.unit) or 130
+    local dummy = jass.CreateUnit(jass.GetOwningPlayer(cast.hero), Q_VISUAL_DUMMY_ID, x, y, facing)
+    if dummy and dummy ~= 0 then
+        if jass.SetUnitPathing then jass.SetUnitPathing(dummy, false) end
+        if jass.SetUnitScale then jass.SetUnitScale(dummy, 0.8, 0.8, 0.8) end
+        if jass.SetUnitVertexColor then jass.SetUnitVertexColor(dummy, 255, 197, 91, 255) end
+        if jass.UnitAddAbility and jass.UnitRemoveAbility and jass.SetUnitFlyHeight then
+            jass.UnitAddAbility(dummy, CROW_FORM_ID)
+            jass.UnitRemoveAbility(dummy, CROW_FORM_ID)
+            jass.SetUnitFlyHeight(dummy, height, 0)
+        end
+    else
+        dummy = nil
+    end
+    cast.projectiles[#cast.projectiles + 1] = {
+        unit = dummy, target = target, x = x, y = y, height = height,
+        expiresAt = cast.elapsed + W_PROJECTILE_LIFETIME,
+    }
+end
+
+local function tick_w_projectiles(cast)
+    for index = #cast.projectiles, 1, -1 do
+        local shot = cast.projectiles[index]
+        local target = shot.target
+        local valid = cast.elapsed < shot.expiresAt and w_attackable(cast.hero, target)
+        local x, y, distance
+        if valid then
+            x, y = jass.GetUnitX(target), jass.GetUnitY(target)
+            local dx, dy = x - shot.x, y - shot.y
+            distance = math.sqrt(dx * dx + dy * dy)
+            if distance > W_PROJECTILE_STEP then
+                local fraction = W_PROJECTILE_STEP / distance
+                local height = 35 + (jass.GetUnitFlyHeight and jass.GetUnitFlyHeight(target) or 0)
+                shot.x, shot.y = shot.x + dx * fraction, shot.y + dy * fraction
+                shot.height = shot.height + (height - shot.height) * fraction
+                if shot.unit then
+                    jass.SetUnitPosition(shot.unit, shot.x, shot.y)
+                    if jass.SetUnitFacing then jass.SetUnitFacing(shot.unit, q_facing_degrees(dx, dy)) end
+                    if jass.SetUnitFlyHeight then jass.SetUnitFlyHeight(shot.unit, shot.height, 0) end
+                end
+            end
+        end
+        if not valid or distance <= W_PROJECTILE_STEP then
+            table.remove(cast.projectiles, index)
+            if shot.unit then jass.RemoveUnit(shot.unit) end
+            if valid and damage_target(cast.hero, target, cast.amount, "skill.A0N2") and not cast.finished then
+                play_effect(HIT_MODEL, x, y)
+                add_day_mark(cast.hero, target)
+            end
+            if cast.finished then return end
+        end
+    end
+end
+
+local function tick_w(cast)
+    if cast.finished then return end
+    cast.elapsed = cast.elapsed + W_TICK_HUNDREDTHS
+    local hero = cast.hero
+    if not is_alive(hero) then return cancel_cast(hero, cast) end
+    tick_w_projectiles(cast)
+    if cast.finished then return end
+    if cast.elapsed >= cast.duration then
+        remove_w_birds(cast)
+        if #cast.projectiles == 0 then cancel_cast(hero, cast) end
+        return
+    end
+    local hero_x, hero_y = jass.GetUnitX(hero), jass.GetUnitY(hero)
+    for _, bird in ipairs(cast.birds) do
+        if not is_alive(bird.unit) then return cancel_cast(hero, cast) end
+        local angle = bird.angle + cast.elapsed * 2 * math.pi / W_ORBIT_PERIOD
+        local x, y = hero_x + math.cos(angle) * W_ORBIT_RADIUS, hero_y + math.sin(angle) * W_ORBIT_RADIUS
+        jass.SetUnitPosition(bird.unit, x, y)
+        if jass.SetUnitFacing then jass.SetUnitFacing(bird.unit, q_facing_degrees(-math.sin(angle), math.cos(angle))) end
+        if cast.elapsed >= bird.nextAttack then
+            bird.nextAttack = bird.nextAttack + cast.interval
+            local target = w_target(cast, bird, hero_x, hero_y, x, y)
+            bird.target = target
+            if target then
+                local target_x, target_y = jass.GetUnitX(target), jass.GetUnitY(target)
+                if jass.SetUnitFacing then jass.SetUnitFacing(bird.unit, q_facing_degrees(target_x - x, target_y - y)) end
+                if jass.SetUnitAnimation then jass.SetUnitAnimation(bird.unit, "attack") end
+                launch_w_projectile(cast, bird, target, x, y)
+            end
+        end
     end
 end
 
 local function cast_w(hero)
     local w_runtime = runtime(W_RAWCODE)
     local level = ability_level(hero, W_ID)
-    local target = type(jass.GetSpellTargetUnit) == "function" and jass.GetSpellTargetUnit() or nil
-    if level <= 0 or target == nil then return end
+    if level <= 0 then return end
+    local state = state_for(hero)
+    cancel_cast(hero, state.sunbirds)
     local cast = {
-        hero = hero, target = target, marked = {},
-        remaining = math.max(1, math.floor(tonumber(w_runtime.projectileCount) or 3)
-            + skill_value(hero, W_RAWCODE, "projectile_count_add")),
-        range = math.max(1, math.floor(tonumber(w_runtime.range) or 750)),
-        bounceRange = math.max(1, math.floor(tonumber(w_runtime.bounceRange) or 350)),
-        bounceCount = math.max(0, math.floor(tonumber(w_runtime.bounceCount) or 1)
-            + skill_value(hero, W_RAWCODE, "bounce_count_add")),
-        amount = calculate_damage(hero, w_runtime.damageAttribute, list_value(w_runtime.damageMultiplierTenth, level)),
+        hero = hero, birds = {}, projectiles = {}, elapsed = 0, duration = w_runtime.durationHundredths,
+        interval = w_runtime.attackIntervalHundredths,
+        range = w_runtime.range + skill_value(hero, W_RAWCODE, "range_add"),
+        amount = skill_damage.calculate_hundredth(hero, w_runtime.damageAttribute,
+            list_value(w_runtime.damageMultiplierHundredth, level),
+            common_value(hero, "skill_damage_percent") + skill_value(hero, W_RAWCODE, "damage_percent_add")),
     }
-    state_for(hero).casts[cast] = true
-    local interval = math.max(0.01, math.floor(tonumber(w_runtime.projectileIntervalHundredths) or 18) / 100)
-    local function next_arrow()
-        if cast.finished or not is_alive(hero) then return cancel_cast(hero, cast) end
-        fire_w_arrow(cast)
-        cast.remaining = cast.remaining - 1
-        if cast.remaining <= 0 then cancel_cast(hero, cast) end
+    state.sunbirds, state.casts[cast] = cast, true
+    local facing = (jass.GetUnitFacing and jass.GetUnitFacing(hero) or 0) * math.pi / 180
+    local hero_x, hero_y = jass.GetUnitX(hero), jass.GetUnitY(hero)
+    for index = 1, 2 do
+        local angle = facing + (index - 1) * math.pi
+        local unit = jass.CreateUnit(jass.GetOwningPlayer(hero), W_BIRD_ID,
+            hero_x + math.cos(angle) * W_ORBIT_RADIUS, hero_y + math.sin(angle) * W_ORBIT_RADIUS,
+            q_facing_degrees(-math.sin(angle), math.cos(angle)))
+        if not unit or unit == 0 then return cancel_cast(hero, cast) end
+        if jass.SetUnitPathing then jass.SetUnitPathing(unit, false) end
+        cast.birds[index] = {unit = unit, angle = angle,
+            nextAttack = W_TICK_HUNDREDTHS + (index - 1) * cast.interval / 2}
     end
+    if jass.SetUnitAnimation then jass.SetUnitAnimation(hero, "spell") end
     cast.timer = jass.CreateTimer()
-    next_arrow()
-    if not cast.finished then jass.TimerStart(cast.timer, interval, true, next_arrow) end
+    jass.TimerStart(cast.timer, W_TICK_HUNDREDTHS / 100, true, function() tick_w(cast) end)
 end
 
 local function cast_r(hero)
@@ -593,7 +736,7 @@ local function cast_r(hero)
         + skill_value(hero, R_RAWCODE, "projectile_count_add"))
     local duration = math.max(0.10, math.floor(tonumber(r_runtime.durationHundredths) or 200) / 100)
     local cast = {
-        hero = hero, x = x, y = y, marked = {}, index = 1, normalCount = normal_count,
+        hero = hero, marked = {}, index = 1, impacts = {},
         outerRadius = math.max(0, math.floor(tonumber(r_runtime.outerRadius) or 240)),
         normalArea = math.max(0, math.floor(tonumber(r_runtime.normalArea) or 110)),
         finalArea = math.max(0, math.floor(tonumber(r_runtime.finalArea) or 180)),
@@ -605,21 +748,35 @@ local function cast_r(hero)
     if jass.SetUnitAnimation then jass.SetUnitAnimation(hero, "spell") end
     if jass.AddSpecialEffect then cast.ring = jass.AddSpecialEffect("war3mapModel\\jdv_orbit.mdx", x, y) end
     local interval = duration / (normal_count + 1)
+    for index = 1, normal_count + 1 do
+        local final = index > normal_count
+        local angle = (index - 1) * 2 * math.pi / normal_count
+        local radius = final and 0 or cast.outerRadius
+        local impact = {x = x + math.cos(angle) * radius, y = y + math.sin(angle) * radius, final = final}
+        cast.impacts[index] = impact
+        if timer_service and jass.AddSpecialEffect then
+            local lead = final and 0.28 or 0.15
+            local model = final and R_FINAL_TRAIL_MODEL or R_TRAIL_MODEL
+            impact.timer = timer_service.after(math.max(0, index * interval - lead), function()
+                impact.timer = nil
+                if not cast.finished and is_alive(hero) then
+                    impact.trail = jass.AddSpecialEffect(model, impact.x, impact.y)
+                end
+            end)
+        end
+    end
     cast.timer = jass.CreateTimer()
     jass.TimerStart(cast.timer, interval, true, function()
         if cast.finished or not is_alive(hero) then return cancel_cast(hero, cast) end
-        if cast.index <= cast.normalCount then
-            local angle = (cast.index - 1) * 2 * math.pi / cast.normalCount
-            local impact_x = cast.x + math.cos(angle) * cast.outerRadius
-            local impact_y = cast.y + math.sin(angle) * cast.outerRadius
-            play_effect("war3mapModel\\jdv_fall.mdx", impact_x, impact_y)
-            damage_area_with_mark(hero, impact_x, impact_y, cast.normalArea, cast.normalAmount, cast.marked)
-            cast.index = cast.index + 1
-            return
-        end
-        play_effect("war3mapModel\\jdv_eclipse.mdx", cast.x, cast.y)
-        damage_area_with_mark(hero, cast.x, cast.y, cast.finalArea, cast.finalAmount, cast.marked)
-        cancel_cast(hero, cast)
+        local impact = cast.impacts[cast.index]
+        clear_r_trail(impact)
+        local model = impact.final and "war3mapModel\\jdv_eclipse.mdx" or "war3mapModel\\jdv_fall.mdx"
+        local area = impact.final and cast.finalArea or cast.normalArea
+        local amount = impact.final and cast.finalAmount or cast.normalAmount
+        play_effect(model, impact.x, impact.y)
+        damage_area_with_mark(hero, impact.x, impact.y, area, amount, cast.marked)
+        if impact.final then return cancel_cast(hero, cast) end
+        cast.index = cast.index + 1
     end)
 end
 
@@ -657,19 +814,20 @@ local function register_events()
         local hero = jass.GetTriggerUnit()
         if not heroes[hero] then return end
         local ability = jass.GetSpellAbilityId()
+        if ability_level(hero, ability) <= 0 then return end
         if ability == Q_ID then cast_q(hero)
         elseif ability == W_ID then cast_w(hero)
         elseif ability == R_ID then cast_r(hero) end
     end)
     jass.TriggerAddAction(death_trigger, function()
         local dying = type(jass.GetDyingUnit) == "function" and jass.GetDyingUnit() or jass.GetTriggerUnit()
-        if dying ~= nil and heroes[dying] then
-            clear_hero_effects(dying, state_for(dying))
+        if dying ~= nil and hero_states[dying] then
+            clear_hero_effects(dying, hero_states[dying])
         end
     end)
 end
 
-function module.start(hero_results)
+function module.start(hero_results, borrowing)
     if started then return false end
     runtime_scope = lifecycle and lifecycle.acquire("rogue.skills.houyi", function()
         for hero, state in pairs(hero_states) do clear_hero_effects(hero, state) end
@@ -686,23 +844,42 @@ function module.start(hero_results)
     Q_ID, W_ID, E_ID, R_ID = rawcode_to_integer(Q_RAWCODE), rawcode_to_integer(W_RAWCODE),
         rawcode_to_integer(E_RAWCODE), rawcode_to_integer(R_RAWCODE)
     SLOW_DUMMY_ID = rawcode_to_integer("u0H1")
+    Q_SLOW_DUMMY_ID = rawcode_to_integer("u0H4")
     Q_VISUAL_DUMMY_ID = rawcode_to_integer("u0H2")
+    W_BIRD_ID = rawcode_to_integer("u0H3")
+    CROW_FORM_ID = rawcode_to_integer("Amrf")
+    INVULNERABLE_ID = rawcode_to_integer("Avul")
     SUN_BOW_ID = rawcode_to_integer("I0XN")
     for _, result in ipairs(hero_results or {}) do
-        if result.unit ~= nil and result.hero and result.hero.rawcode == "H0N0" then
-            heroes[result.unit] = true
-            state_for(result.unit)
+        if result.unit ~= nil and result.hero and (borrowing or result.hero.rawcode == "H0N0") then
+            heroes[result.unit] = result.hero.rawcode
         end
     end
     local on_damage_report = function(report)
         if report.kind == "native" and report.isBasicAttack and heroes[report.source] then
-            if report.target then play_effect(HIT_MODEL, jass.GetUnitX(report.target), jass.GetUnitY(report.target)) end
-            add_day_mark(report.source, report.target, nil)
+            if report.target and heroes[report.source] == "H0N0" then
+                play_effect(HIT_MODEL, jass.GetUnitX(report.target), jass.GetUnitY(report.target))
+            end
+            if ability_level(report.source, E_ID) > 0 then add_day_mark(report.source, report.target, nil) end
         end
     end
     if events ~= nil and type(events.on) == "function" then
         local token = events.on("combat.damage", on_damage_report, 0)
         if runtime_scope then runtime_scope:own(function() events.off(token) end) end
+        local switched = events.on("skill.copy_switched", function(change)
+            local hero, code = change.hero, change.from
+            local state = hero_states[hero]
+            if not state then return end
+            if code == E_RAWCODE then
+                for target in pairs(state.marks) do clear_mark(hero, target) end
+            else
+                for cast in pairs(state.casts) do
+                    if (code == Q_RAWCODE and cast.arrows) or (code == W_RAWCODE and cast == state.sunbirds)
+                        or (code == R_RAWCODE and cast.impacts) then cancel_cast(hero, cast) end
+                end
+            end
+        end)
+        if runtime_scope then runtime_scope:own(function() events.off(switched) end) end
     else
         damage_service.subscribe(on_damage_report)
     end

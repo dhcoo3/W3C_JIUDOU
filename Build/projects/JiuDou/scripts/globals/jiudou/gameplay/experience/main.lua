@@ -1,5 +1,5 @@
 --- PVE 英雄经验系统。
---- 负责自定义 25 级经验、怪物经验结算、经验加成与多人同步。
+--- 负责自定义英雄等级、怪物经验结算、经验加成与多人同步。
 local jass = J.Common
 local config = JiuDou.config.experience
 local units = JiuDou.config.units
@@ -11,6 +11,7 @@ local hero_stats = JiuDou.module("gameplay.hero.stats")
 local events = JiuDou.core and JiuDou.core.events
 
 local module = {}
+module.BREAKTHROUGH_LEVEL = 25
 module.BREAKTHROUGH_COSTS = {1000, 1200, 1500, 1800, 2200}
 module.BREAKTHROUGH_LIMIT = #module.BREAKTHROUGH_COSTS
 module.BREAKTHROUGH_THRESHOLDS = {[0] = 0}
@@ -34,7 +35,7 @@ local difficulty_mode_id = 1
 local difficulty_level = 1
 local pacing_elapsed, pacing_stage
 local pacing_curve = formula.pacing_curve(config.levels or {})
-local max_level_xp, overflow_limit = 0, 0
+local breakthrough_xp, overflow_limit, xp_limit = 0, 0, 0
 local session_serial, multiplayer = 0, false
 local states_by_player = {}
 local states_by_hero = {}
@@ -140,11 +141,20 @@ local function set_native_xp_handicap(player_id)
     return false
 end
 
-local function set_native_level(hero, previous_level, next_level)
+local function set_native_level(state, previous_level, next_level)
+    local hero = state.hero
     if hero == nil or type(jass.SetHeroLevel) ~= "function" then return false end
     if next_level <= previous_level then return true end
+    local can_read_points = type(jass.GetHeroLevel) == "function" and type(jass.GetHeroSkillPoints) == "function"
     for level = previous_level + 1, next_level do
+        local native_level = can_read_points and jass.GetHeroLevel(hero)
+        local points_before = can_read_points and jass.GetHeroSkillPoints(hero)
         jass.SetHeroLevel(hero, level, false)
+        -- 原生技能学满后，引擎会截掉新增技能点。差额由通用被动的余额保留。
+        if points_before and native_level < level and jass.GetHeroLevel(hero) == level then
+            local missing = points_before + 1 - jass.GetHeroSkillPoints(hero)
+            if missing > 0 then state.extraSkillPoints = state.extraSkillPoints + missing end
+        end
     end
     return true
 end
@@ -157,7 +167,7 @@ local function refresh_state(state, total_exp, force_level)
     state.currentExp = current_exp
     state.nextLevelExp = next_level_exp
     if state.level > previous_level then
-        set_native_level(state.hero, previous_level, state.level)
+        set_native_level(state, previous_level, state.level)
         hero_stats.refresh(state.hero)
     end
 end
@@ -199,8 +209,8 @@ local function on_sync_message(message, sender_id, local_preview)
     if state and overflow_limit > 0 and (not multiplayer or not local_preview)
         and event_id > state.confirmedEvent then
         state.confirmedEvent = event_id
-        if total_exp >= max_level_xp then
-            state.overflow = math.min(overflow_limit, total_exp - max_level_xp)
+        if total_exp >= breakthrough_xp then
+            state.overflow = math.min(overflow_limit, total_exp - breakthrough_xp)
         end
     end
     apply_state(event_id, player_id, total_exp, bonus_percent)
@@ -225,8 +235,7 @@ end
 local broadcast_state_after_update
 
 local function can_gain(state)
-    return state and (state.level < max_level()
-        or (overflow_limit > 0 and state.totalExp < max_level_xp + overflow_limit))
+    return state and state.totalExp < xp_limit
 end
 
 local function award_player(player_id, raw_amount)
@@ -245,8 +254,7 @@ end
 broadcast_state_after_update = function(player_id, total_exp)
     local state = states_by_player[player_id]
     if state == nil then return false end
-    if overflow_limit > 0 then total_exp = math.min(total_exp, max_level_xp + overflow_limit) end
-    refresh_state(state, total_exp)
+    refresh_state(state, math.min(total_exp, xp_limit))
     return broadcast_state(player_id)
 end
 
@@ -257,21 +265,21 @@ local function settle_monster(info)
 
     local awards
     if info.kind ~= "normal" and next(info.contributions) then
-        -- 满级队员的原始份额保留为溢出经验，未满级队员按最低有效贡献者进度调节。
+        -- 到达 25 级的队员保留原始份额，低于 25 级的队员继续用原有节奏调节。
         if pacing_elapsed then
             local lowest, capped = math.huge, false
             for player_id in pairs(info.contributions) do
                 local state = states_by_player[player_id]
                 if state then
                     lowest = math.min(lowest, state.totalExp)
-                    if state.totalExp >= max_level_xp then capped = true end
+                    if state.totalExp >= breakthrough_xp then capped = true end
                 end
             end
-            if capped and lowest < max_level_xp then
+            if capped and lowest < breakthrough_xp then
                 awards = formula.split_by_damage(pool, info.contributions)
                 for id, share in pairs(awards) do
                     local state = states_by_player[id]
-                    if state and state.totalExp < max_level_xp then
+                    if state and state.totalExp < breakthrough_xp then
                         awards[id] = formula.stage_pool(share, pacing_elapsed, lowest, pacing_curve, pacing_stage)
                     end
                 end
@@ -330,8 +338,8 @@ end
 ---@return boolean registered 是否注册成功
 function module.register_monster(unit_handle, kind, rawcode, generation, max_life)
     if not started or unit_handle == nil or type(rawcode) ~= "string" then return false end
-    local base_exp = formula.base_reward(units, rawcode)
-    if base_exp <= 0 then
+    local row = units[rawcode]
+    if not row or type(row.expReward) ~= "number" or row.expReward < 0 then
         print("经验系统拒绝注册无效怪物经验：" .. rawcode)
         return false
     end
@@ -360,7 +368,26 @@ function module.get_snapshot(hero)
     return copy_state(states_by_hero[hero])
 end
 
---- 仅返回同步确认的累计溢出经验。未满级或非 PVE 返回 nil，刚满级返回 0。
+--- 返回当前可用于通用被动的额外技能点数。
+---@param hero unit 英雄句柄
+---@return integer points 剩余点数
+function module.get_extra_skill_points(hero)
+    local state = states_by_hero[hero]
+    return state and state.extraSkillPoints or 0
+end
+
+--- 由通用被动的同步学习事件扣除或退回一点额外技能点。
+---@param hero unit 英雄句柄
+---@param delta integer 扣点为 -1，退回为 1
+---@return boolean changed 是否已变更余额
+function module.modify_extra_skill_points(hero, delta)
+    local state = states_by_hero[hero]
+    if not state or (delta ~= -1 and delta ~= 1) or state.extraSkillPoints + delta < 0 then return false end
+    state.extraSkillPoints = state.extraSkillPoints + delta
+    return true
+end
+
+--- 返回同步确认的累计突破经验。25 级前或非 PVE 返回 nil。
 function module.get_overflow(hero)
     local state = states_by_hero[hero]
     return state and state.overflow
@@ -440,9 +467,14 @@ function module.start(selection, hero_results)
     active_players = {}
     session_serial = session_serial + 1
     multiplayer = #(hero_results or {}) > 1
-    max_level_xp = 0
-    for level = 1, max_level() - 1 do max_level_xp = max_level_xp + required_exp(level) end
+    breakthrough_xp, xp_limit = 0, 0
+    for level = 1, max_level() - 1 do
+        local required = required_exp(level)
+        xp_limit = xp_limit + required
+        if level < module.BREAKTHROUGH_LEVEL then breakthrough_xp = breakthrough_xp + required end
+    end
     overflow_limit = selection.category == "PVE" and module.BREAKTHROUGH_THRESHOLDS[module.BREAKTHROUGH_LIMIT] or 0
+    xp_limit = math.max(xp_limit, breakthrough_xp + overflow_limit)
     for _, result in ipairs(hero_results or {}) do
         local player_id = result.playerId
         if valid_player_id(player_id) and result.unit ~= nil and states_by_player[player_id] == nil then
@@ -455,6 +487,7 @@ function module.start(selection, hero_results)
                 hero = result.unit,
                 totalExp = 0,
                 level = 1,
+                extraSkillPoints = 0,
                 currentExp = 0,
                 nextLevelExp = required_exp(1),
                 bonusPercent = initial_bonus,

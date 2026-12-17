@@ -8,7 +8,7 @@ local combo = JiuDou.module("gameplay.equipment.combo")
 local module = {}
 
 local function get_bonus(hero)
-    local equipments = instance.get_equipment_instances(hero)
+    local equipments = instance.get_effective_equipment(hero)
     local passive_bonus = passive.get_stat_bonus(equipments)
     local combo_bonus = combo.get_stat_bonus(equipments)
     local total = {

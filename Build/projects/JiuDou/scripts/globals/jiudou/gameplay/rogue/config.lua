@@ -44,43 +44,43 @@ function module.validate()
             table.insert(errors, "效果类型无效：" .. tostring(effect_id))
         end
     end
-    for _, hero_skills in ipairs({
-        {hero = "H0W0", name = "悟空", skills = {"A0W1", "A0W2", "A0W3", "A0W4"}},
-        {hero = "H0N0", name = "后羿", skills = {"A0N1", "A0N2", "A0N3", "A0N4"}},
-        {hero = "H0B0", name = "牛魔王", skills = {"A0B1", "A0B2", "A0B3", "A0B4"}},
-        {hero = "H0E0", name = "阿尔萨斯", skills = {"A0E1", "A0E2", "A0E3", "A0E4"}},
-    }) do
-        local ids = (data.skillIdsByHero or {})[hero_skills.hero] or {}
+    local pool = JiuDou.module("gameplay.selectHero.data.hero_pool")
+    for _, hero in ipairs(pool.get_all()) do
+        local ids = (data.skillIdsByHero or {})[hero.rawcode] or {}
         local seen = {}
-        if #ids ~= 8 then table.insert(errors, hero_skills.name .. "必须有 8 张基础技能卡") end
+        local expected_count = hero.rawcode == "H0E0" and 9 or 8
+        if #ids ~= expected_count then
+            table.insert(errors, string.format("%s必须有 %d 张基础技能卡", hero.name, expected_count))
+        end
         for _, id in ipairs(ids) do
             local effect = data.effects[id]
-            if seen[id] or not effect or effect.type ~= "Skill" or effect.hero ~= hero_skills.hero then
-                table.insert(errors, hero_skills.name .. "专属卡池有重复或归属错误：" .. tostring(id))
+            if seen[id] or not effect or effect.type ~= "Skill" or effect.hero ~= hero.rawcode then
+                table.insert(errors, hero.name .. "专属卡池有重复或归属错误：" .. tostring(id))
             end
             seen[id] = true
         end
-        for _, rawcode in ipairs(hero_skills.skills) do
-            if skill_counts[hero_skills.hero .. ":" .. rawcode] ~= 2 then
-                table.insert(errors, hero_skills.name .. "技能必须恰有两个基础肉鸽效果：" .. rawcode)
+        for _, rawcode in ipairs(hero.abilities) do
+            local expected = hero.rawcode == "H0E0" and rawcode == "A0E4" and 3 or 2
+            if skill_counts[hero.rawcode .. ":" .. rawcode] ~= expected then
+                table.insert(errors, string.format("%s的 %s 技能必须有 %d 张肉鸽卡", hero.name, rawcode, expected))
             end
         end
     end
     if common_count ~= 8 or #(data.commonIds or {}) ~= 8 then table.insert(errors, "通用肉鸽必须恰有 8 个") end
-    -- 英雄技能伤害统一从拥有者主属性读取，禁止回退到固定三维属性。
+    -- 直伤、触发伤害按主属性结算；召唤伤害可读取召唤者攻击力。
     local allowed_attributes = {primary = true}
+    local summon_attributes = {primary = true, attack = true}
     for hero_rawcode, by_skill in pairs(data.skillRuntime or {}) do
         for skill_rawcode, runtime in pairs(by_skill) do
             if runtime.damage ~= nil then
                 table.insert(errors, "技能结算禁止固定 damage 数组：" .. hero_rawcode .. "/" .. skill_rawcode)
             end
-            for _, prefix in ipairs({"", "proc"}) do
-                local attribute_key = prefix == "" and "damageAttribute" or (prefix .. "DamageAttribute")
-                -- 冰龙卷使用每跳百分位倍率，不应被当作缺少普通十倍定点倍率。
-                local is_tick_damage = prefix == "" and runtime.tickDamageMultiplierHundredth ~= nil
-                local multiplier_key = is_tick_damage and "tickDamageMultiplierHundredth"
-                    or (prefix == "" and "damageMultiplierTenth" or (prefix .. "DamageMultiplierTenth"))
-                local attribute, multipliers = runtime[attribute_key], runtime[multiplier_key]
+            for _, stem in ipairs({"damage", "procDamage"}) do
+                local attribute = runtime[stem .. "Attribute"]
+                local multipliers = runtime[stem .. "MultiplierHundredth"] or runtime[stem .. "MultiplierTenth"]
+                if stem == "damage" and runtime.tickDamageMultiplierHundredth ~= nil then
+                    multipliers = runtime.tickDamageMultiplierHundredth
+                end
                 if attribute ~= nil or multipliers ~= nil then
                     if not allowed_attributes[attribute] or type(multipliers) ~= "table" then
                         table.insert(errors, "技能伤害公式无效：" .. hero_rawcode .. "/" .. skill_rawcode)
@@ -97,8 +97,17 @@ function module.validate()
             if runtime.summonDamageAttribute ~= nil or runtime.summonDamageMultiplierTenth ~= nil
                 or runtime.summonDamageMultiplierHundredth ~= nil then
                 local multiplier = runtime.summonDamageMultiplierTenth or runtime.summonDamageMultiplierHundredth
-                if not allowed_attributes[runtime.summonDamageAttribute] or not is_integer(multiplier) or multiplier <= 0 then
+                if not summon_attributes[runtime.summonDamageAttribute] or not is_integer(multiplier) or multiplier <= 0 then
                     table.insert(errors, "召唤伤害公式无效：" .. hero_rawcode .. "/" .. skill_rawcode)
+                end
+            end
+            if hero_rawcode == "H0E0" and skill_rawcode == "A0E4" then
+                local multiplier = runtime.frostWyrmDamageMultiplierHundredth
+                local interval = runtime.frostWyrmAttackIntervalHundredth
+                if units[runtime.frostWyrmRawcode] == nil or not is_integer(multiplier) or multiplier <= 0
+                    or not summon_attributes[runtime.frostWyrmDamageAttribute or "primary"]
+                    or not is_integer(interval) or interval <= 0 then
+                    table.insert(errors, "冰霜巨龙召唤配置无效：H0E0/A0E4")
                 end
             end
         end

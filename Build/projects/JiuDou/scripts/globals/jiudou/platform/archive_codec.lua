@@ -74,7 +74,7 @@ function M.hero_stamp(run)
 end
 
 -- JT1EVT 的 3、6、9 档外观由当期次数确定，满档后仍更新完整场次标记。
--- 记录图鉴应达到的目标值，重读时只补差，不重复发放增量。
+-- 旧版图鉴目标字段只供迁移，不再增加。
 local function in_range(n,lo,hi)
     return type(n)=="number" and n%1==0 and n>=lo and n<=hi
 end
@@ -101,69 +101,117 @@ function M.decode_event(raw)
     if M.encode_event(s)==raw then return s end
 end
 
--- 字段名、宽度、上限。突破用三进制的 1/2/3 表达最多五次实际选项。
-local columns = {
-    {"wins",6,2147483647}, {"stage",1,20}, {"ticks",3,7200}, {"deaths",1,63},
-    -- 稀有卡占最低位，套效编号占高位。第三阶段的 0/1 仍原样解码。
-    {"rare",1,13}, {"bond",1,28}, {"first",1,9}, {"second",1,9}, {"route",2,363},
-}
+local function valid_stamp(stamp)
+    return type(stamp)=="string" and #stamp==16 and not stamp:find("[^a-zA-Z0-9_%-]")
+        and (stamp:sub(1,5)~="00000" or alphabet:find(stamp:sub(6,6),1,true)>16)
+end
 
-function M.encode_hero(index, record)
-    if not schema.heroKeys[index] or type(record) ~= "table" or type(record.stamp) ~= "string"
-        or #record.stamp ~= 16 or record.stamp:find("[^%w_%-]") or record.stamp:sub(1,5) == "00000"
-        and alphabet:find(record.stamp:sub(6,6),1,true) <= 16 then return nil end
-    local body = "1" .. index .. record.stamp
-    local active = false
-    if index == 1 then
-        for i = 1, 4 do
-            local p = record[i]
-            if type(p) ~= "number" or p % 1 ~= 0 or p < 0 or p > 5 then return nil end
-            body = body .. digits(p,1)
-            active = active or p > 0
-        end
-    else
-        for branch = 1, 2 do
-            local row = record[branch]
-            if type(row) ~= "table" then return nil end
-            for _, col in ipairs(columns) do
-                local n = row[col[1]] or 0
-                if type(n) ~= "number" or n % 1 ~= 0 or n < 0 or n > col[3]
-                    or (row.wins == 0 and n ~= 0) then return nil end
-                body = body .. digits(n,col[2])
-            end
-            if not row.wins or (row.wins > 0 and (not row.stage or row.stage == 0)) then return nil end
-            active = active or row.wins > 0
+-- 图鉴 v1：类别版本 1 字符 + 场次 16 + 36 个七位值 42 + 校验 4 = 63。
+-- 槽位固定，装备第 36 项须为零。每次只缓存最多 12 位，兼容 32 位环境。
+local itemCount = {equipment=35, relic=36}
+local itemVersion = {equipment="E", relic="R"}
+local function item_check(body)
+    -- 24 位校验仅用于检测损坏。中间值不超过双精度可精确表示的整数范围。
+    local hash=0
+    for i=1,#body do hash=(hash*131+body:byte(i))%16777216 end
+    return digits(hash,4)
+end
+
+function M.encode_items(kind, record)
+    local count=itemCount[kind]
+    if not count or type(record)~="table" or type(record.xp)~="table"
+        or not valid_stamp(record.stamp) then return nil end
+    for index in pairs(record.xp) do
+        if not in_range(index,1,count) then return nil end
+    end
+    local body,active=itemVersion[kind]..record.stamp,false
+    local value,bits=0,0
+    for i=1,36 do
+        local xp=record.xp[i]
+        if i>count then xp=0 end
+        if not in_range(xp,0,100) then return nil end
+        active=active or xp>0
+        value,bits=value*128+xp,bits+7
+        while bits>=6 do
+            bits=bits-6
+            local divisor=2^bits
+            body=body..digits(math.floor(value/divisor),1)
+            value=value%divisor
         end
     end
-    if active then return body .. checksum(body) end
+    if active then return body..item_check(body) end
+end
+
+function M.decode_items(kind,raw)
+    local count=itemCount[kind]
+    if not count or type(raw)~="string" then return nil end
+    local record={xp={}}
+    if raw=="" then
+        for i=1,count do record.xp[i]=0 end
+        return record
+    end
+    if #raw~=63 or raw:sub(1,1)~=itemVersion[kind] or raw:find("[^a-zA-Z0-9_%-]")
+        or item_check(raw:sub(1,59))~=raw:sub(60) then return nil end
+    record.stamp=raw:sub(2,17)
+    if not valid_stamp(record.stamp) then return nil end
+    local pos,active,value,bits=18,false,0,0
+    for i=1,36 do
+        while bits<7 do
+            value=value*64+alphabet:find(raw:sub(pos,pos),1,true)-1
+            pos,bits=pos+1,bits+6
+        end
+        bits=bits-7
+        local divisor=2^bits
+        local xp=math.floor(value/divisor)
+        value=value%divisor
+        if xp>100 or (i>count and xp~=0) then return nil end
+        if i<=count then record.xp[i]=xp end
+        active=active or xp>0
+    end
+    if active then return record end
+end
+
+-- JT1HERO v2：版本、类别、场次、每英雄两位六十四进制熟练度、校验。
+-- v1 的四个一位星点只允许读取，按固定历史比例换算。
+local mastery = JiuDou.module("gameplay.meta.heroes")
+function M.encode_hero(index, record)
+    if index~=1 or type(record)~="table" or not valid_stamp(record.stamp) then return nil end
+    local body, active = "21"..record.stamp, false
+    for i in ipairs(mastery.list) do
+        local xp=record[i]
+        if not in_range(xp,0,math.min(mastery.MAX_XP,4095)) then return nil end
+        body=body..digits(xp,2)
+        active=active or xp>0
+    end
+    if active and #body+8<=schema.maxLength then return body..checksum(body) end
 end
 
 function M.decode_hero(index, raw)
-    if not schema.heroKeys[index] then return nil end
-    if raw == "" then
-        if index == 1 then return {0,0,0,0} end
-        return {{wins=0,stage=0},{wins=0,stage=0}}
-    end
-    if type(raw) ~= "string" or #raw ~= (index == 1 and 30 or 60)
-        or raw:find("[^0-9a-zA-Z_%-]") then return nil end
-    local record, pos = {stamp=raw:sub(3,18)}, 19
-    local function read(width)
-        local value = 0
-        for i = 1, width do
-            value = value * 64 + alphabet:find(raw:sub(pos,pos),1,true) - 1
-            pos = pos + 1
+    if index~=1 or type(raw)~="string" then return nil end
+    local record={}
+    for i in ipairs(mastery.list) do record[i]=0 end
+    if raw=="" then record.legacy=true return record end
+    local legacy=raw:sub(1,2)=="11"
+    -- v2 后续追加槽位时，已校验的旧四人档只为新英雄补零。
+    local count=legacy and 4 or (#raw-26)/2
+    if (legacy and #raw~=30) or (not legacy and raw:sub(1,2)~="21")
+        or not in_range(count,4,#mastery.list) or #raw>schema.maxLength
+        or raw:find("[^%w_%-]") or checksum(raw:sub(1,-9))~=raw:sub(-8) then return nil end
+    record.stamp=raw:sub(3,18)
+    if not valid_stamp(record.stamp) then return nil end
+    local pos, active=19,false
+    for i=1,count do
+        local value=0
+        for k=1,legacy and 1 or 2 do
+            value=value*64+alphabet:find(raw:sub(pos,pos),1,true)-1
+            pos=pos+1
         end
-        return value
+        if value>(legacy and 5 or mastery.MAX_XP) then return nil end
+        record[i]=legacy and value*10 or value
+        active=active or value>0
     end
-    if index == 1 then
-        for i = 1, 4 do record[i] = read(1) end
-    else
-        for i = 1, 2 do
-            record[i] = {}
-            for _, col in ipairs(columns) do record[i][col[1]] = read(col[2]) end
-        end
-    end
-    if M.encode_hero(index, record) == raw then return record end
+    record.legacy=legacy
+    if active then return record end
 end
 
 -- JT1ACC 为单键快照，版本 1 固定格式。校验覆盖经验、通关次数和最近一次领取场次。

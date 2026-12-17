@@ -32,6 +32,7 @@ local function page()
     return data
 end
 local growth=page()
+growth.history,growth.count="",0
 publish("gameplay.breakthrough.main",{view=function() return growth end})
 publish("gameplay.adventure.challenge",{view=page})
 publish("gameplay.equipment.forge",{view=function(_,slot)
@@ -47,7 +48,7 @@ end})
 local seal=dofile(path.."gameplay/seal/panel.lua")
 dofile(path.."gameplay/adventure/catalog.lua")
 publish("gameplay.adventure.relics",{chance=25,pity=4,target=noop})
-publish("gameplay.adventure.powers",{result=function() return {relics="",bonds=""} end})
+publish("gameplay.adventure.powers",{names={"狼影追猎","熔岩烙印","胜利战旗","破甲追击","军团援军","复苏脉冲","幽冥落锤","极寒冰爆"},hints={"1","2","3","4","5","6","7","8"},result=function() return {relics="",bonds=""} end})
 dofile(path.."gameplay/adventure/relic_panel.lua")
 local adventure=dofile(path.."gameplay/adventure/panel.lua")
 local camp=dofile(path.."gameplay/runMode/workshop.lua")
@@ -62,6 +63,41 @@ for _,wh in ipairs({{1024,768},{1920,1080},{2804,1474}}) do
     UIKit("jiudou_hud_bottom").reserve_inventory_panel=function(_,left) reserved=left end
     UIKit("jiudou_rogue_reward").reward_left=function() return rewardEdge end
     local combat=UIKit("jiudou_combat")
+    do
+        local refresh, drawer
+        publish("gameplay.domain.panel", {drawer_open=function() return drawer end})
+        japi.AsyncRefresh=function(_,fn) refresh=fn end
+        dofile("Build/vendor/assets/war3mapUI/jiudou_streak/main.lua")
+        local streak=UIKit("jiudou_streak")
+        local function element(name) return assert(controls["jiudou_streak:"..name],name) end
+        assert(streak:start(0.25) and not element("root"):isShow())
+        local early={id=10,attackSpeed=30}
+        local final={id=200,attackSpeed=150}
+        streak:update(10,early,5,5)
+        local two_digit_suffix=element("suffix").left
+        assert(element("title").image=="title-10" and element("root"):isShow())
+        assert(element("attack").value:find("攻击速度") and element("value").value:find("+30%%"))
+        streak:update(200,final,1.25,5)
+        assert(element("digit-1").image=="digit-2" and element("digit-3").image=="digit-0")
+        assert(element("suffix").left>two_digit_suffix and element("digit-3"):isShow())
+        assert(element("fill").image=="fill-low" and element("fill").width<element("track").width*0.3)
+        assert(element("title").top>=0.153 and element("plate").top>element("digit-1").top+element("digit-1").height)
+        drawer=true
+        refresh()
+        assert(not element("root"):isShow())
+        drawer=false
+        refresh()
+        assert(element("root"):isShow())
+        local cover={}
+        combat:open_drawer(cover,noop,true)
+        assert(not element("root"):isShow())
+        combat:release_drawer(cover)
+        assert(element("root"):isShow())
+        streak:update()
+        assert(not element("root"):isShow())
+        streak:stop()
+        assert(not refresh and not element("root"):isShow())
+    end
     local attr=UIKit("jiudou_hero_attributes")
     local function toggleAttributes()
         if attr:is_visible() then attr:hide() else attr:show() end
@@ -77,10 +113,48 @@ for _,wh in ipairs({{1024,768},{1920,1080},{2804,1474}}) do
     local root = controls["jiudou_hero_attributes:root"]
     assert(combat_labels.top + combat_labels.height <= root.top + root.height)
     assert(controls["jiudou_hero_attributes:group4:values"].value == "+20%")
+    local combatDefinitions = {}
+    for _,def in pairs(dofile("Build/projects/JiuDou/scripts/globals/config/attributes.lua").attributes) do
+        if def.group == "战斗属性" then combatDefinitions[#combatDefinitions+1] = def end
+    end
+    table.sort(combatDefinitions, function(a,b) return a.displayOrder < b.displayOrder end)
+    local rows = {}
+    for i,def in ipairs(combatDefinitions) do rows[i] = def.name .. "：0" .. (def.displayFormat == "percent" and "%" or "") end
+    attr:set_content("主属性|n|n战斗属性|n" .. table.concat(rows, "|n"))
+    assert(#rows >= 22 and combat_labels.value:find("生命增幅|n力量增幅|n敏捷增幅|n智力增幅|n技能增伤|n最终伤害",1,true))
+    assert(combat_labels.value:find("减伤|n冷却缩减",1,true))
+    assert(vistring.height(#rows,11) <= combat_labels.height)
+    assert(combat_labels.top + combat_labels.height <= root.top + root.height)
     attr:hide()
-    UIKit("jiudou_special_count"):set_text("特殊怪 300/300")
-    local domain=combat:shortcut(UIButton("testdomain",UIGame),"domain"):text("九域")
-    adventure.start(noop)
+    assert(not controls["jiudou_special_count:frame"])
+    local domain=combat:shortcut(UIButton("testdomain",UIGame),"domain")
+    local raid=combat:shortcut(UIButton("testraid",UIGame),"raid")
+    local applied
+    adventure.start(function(rev,act,id) applied=rev..act..id end)
+    local roster={}
+    for i=1,9 do
+        roster[i]={id=i,name="玩家"..i,level=i,power=4567,hero="孙悟空",spec="如意横扫",kills=i,damage=1286000}
+    end
+    combat:score_start()
+    local function score(name) return assert(controls["jiudou_combat:score_"..name]) end
+    combat:score_update(roster,2)
+    assert(score("local2"):isShow() and not score("local1"):isShow() and score("4_7").value:find("128.6万"))
+    score("next").click()
+    assert(score("1_1").value:find("玩家5"))
+    score("next").click()
+    assert(not score("2_1"):isShow() and score("1_1").value:find("玩家9"))
+    score("toggle").click()
+    assert(not score("1_1"):isShow() and not score("next"):isShow())
+    score("toggle").click()
+    score("prev").click()
+    assert(score("1_1").value:find("玩家5"))
+    combat:score_update({roster[1]},1)
+    assert(not score("next"):isShow() and score("local1"):isShow())
+    combat:reserve_score_space(true)
+    assert(not score("board"):isShow())
+    combat:reserve_score_space(false)
+    assert(score("1_1"):isShow())
+    combat:score_stop()
     assert(camp.start({},{{playerId=0,unit={}}},123))
     seal.start()
     local drop={id=1,expires=50}
@@ -92,22 +166,48 @@ for _,wh in ipairs({{1024,768},{1920,1080},{2804,1474}}) do
         camp.tick(64,32)
         sealTick()
     end
-    growth.pending=false
+    growth.pending,growth.unlocked=false,false
     camp.tick(4,1)
     assert(control("camp_hammer0"):isShow() and not control("camp_tab2"):isShow())
     tick()
     local book,forge,progress,event=control("relic_open"),control("camp_hammer0"),control("camp_tab2"),control("camp_tab3")
     local stats=controls["jiudou_hero_attributes:toggle"]
-    local column={book,event,progress,domain,stats}
-    for i,f in ipairs(column) do
-        assert(f:isShow() and f.width==0.045 and f.height==0.021)
-        local text=f.value:gsub("|c%x%x%x%x%x%x%x%x",""):gsub("|r","")
-        assert(text==({"遗物","奇遇","突破","九域","属性"})[i])
-        if i>1 and i<=4 then assert(f.left==book.left and f.top>column[i-1].top+f.height) end
+    local title=control("adventure_title")
+    assert(not progress:isShow())
+    camp.open(2)
+    tick()
+    assert(not control("camp_growth"):isShow())
+    growth.unlocked=true
+    tick()
+    assert(progress:isShow() and progress.left>0.475 and area(progress)<0.514)
+    assert(stats.left>0.26 and area(stats)<0.300 and stats.top>0.48)
+    assert(event.top<0.055 and area(event)<0.54)
+    local row={raid,domain,title,book}
+    for i,f in ipairs(row) do
+        assert(f:isShow() and f.top==book.top and area(f)<0.80)
+        if i>1 then assert(f.left>area(row[i-1])) end
     end
-    local title,counter=control("adventure_title"),controls["jiudou_special_count:frame"]
-    assert(title.top==counter.top and area(title)<counter.left and area(counter)<0.8)
-    assert(stats.left>0.13 and area(stats)<0.19 and stats.top+stats.height<0.438)
+    assert(controls["jiudou_combat:dock_raid_icon"].image=="jd-raid-off")
+    raid:paint_entry(true)
+    assert(controls["jiudou_combat:dock_raid_icon"].image=="jd-raid")
+    title.click()
+    for i=1,8 do
+        local b=control("adventure_row"..i)
+        assert(b:isShow() and control("adventure_lock"..i):isShow())
+        b.click()
+        assert(not control("adventure_apply"):isShow())
+        control("adventure_apply").click()
+        assert(not applied)
+    end
+    p.unlocked,p.powers,p.revision={true,true,true,true},{1,2,3},2
+    tick()
+    control("adventure_row4").click()
+    assert(control("adventure_status").value:find("狼影追猎") and control("adventure_halo1"):isShow())
+    control("adventure_apply").click()
+    assert(applied=="2p4")
+    control("adventure_row2").click()
+    assert(control("adventure_apply").value=="卸下")
+    control("adventure_close").click()
     assert(not controls["jiudou_rogue_reward:camp_tab1"] and not controls["jiudou_rogue_reward:camp_slot0"])
     for i=0,5 do
         local h=control("camp_hammer"..i)
@@ -117,23 +217,62 @@ for _,wh in ipairs({{1024,768},{1920,1080},{2804,1474}}) do
     local body,catalog=control("camp_body"),control("relic_body")
     book.click()
     tick()
-    assert(catalog:isShow() and book.value=="遗物" and control("relic_title").value:find("1/36"))
-    assert(control("relic_shortcut").value:find("定位掉落 1"))
-    control("relic_track").click()
-    tick()
-    assert(book.value=="遗物" and control("relic_hint").value:find("追踪"))
-    for i=2,3 do
-        control("relic_tab"..i).click()
-        tick()
-        assert(control("relic_page"..i):isShow() and book.value=="遗物")
+    assert(catalog:isShow() and controls["jiudou_combat:dock_relic_label"].value:find("遗物") and control("relic_title").value:find("1 / 36"))
+    local scale=0.70
+    assert(catalog.width==0.516*scale and catalog.height==0.354*scale)
+    local centered=catalog.left
+    local panel=control("relic_rewardPanel")
+    assert(not panel:isShow() and catalog.top+catalog.height<0.438)
+    for i=1,36 do
+        local entry=control("relic_entry"..i)
+        assert(entry:isShow() and entry.left>=centered and area(entry)<control("relic_detail").left)
+        assert(entry.top+entry.height<catalog.top+catalog.height)
+        for k=1,i-1 do
+            local other=control("relic_entry"..k)
+            assert(area(other)<=entry.left or area(entry)<=other.left or
+                other.top+other.height<=entry.top or entry.top+entry.height<=other.top)
+        end
     end
+    control("relic_rewards").click()
+    tick()
+    panel:relation(panel.point,panel.relative,panel.anchor,panel.x,panel.y)
+    local function check_fit(id,font)
+        font=font*scale
+        local frame=control("relic_"..id)
+        if not frame:isShow() then return end
+        local lines=0
+        for line in (frame.value.."|n"):gmatch("(.-)|n") do
+            lines=lines+math.ceil(vistring.width(line,font)*mock.scale/frame.width)
+        end
+        assert(vistring.height(lines,font)<=frame.height+0.001,id..": "..frame.value)
+    end
+    for i=1,36 do
+        control("relic_entry"..i).click()
+        check_fit("name"..i,8)
+        check_fit("effect",9)
+        check_fit("status",9)
+        for page=1,math.ceil(#JiuDou.gameplay.adventure.catalog.related[i]/2) do
+            for slot=1,2 do
+                check_fit("group"..slot,9)
+                check_fit("members"..slot,8)
+                check_fit("bonus"..slot,8)
+            end
+            if control("relic_next"):isShow() then control("relic_next").click() end
+        end
+    end
+    for i=1,8 do check_fit("reward"..i,9) end
+    assert(panel:isShow() and catalog.left>0 and catalog.left<centered)
+    assert(area(catalog)<panel.left and area(panel)<0.8 and math.abs(catalog.left+area(panel)-0.8)<0.0001)
+    control("relic_rewards").click()
+    assert(not panel:isShow() and catalog.left==centered)
     growth.pending=true
     tick()
-    assert(catalog:isShow() and not body:isShow() and progress.image:find("active"))
+    assert(catalog:isShow() and not body:isShow() and controls["jiudou_combat:dock_growth_glow"]:isShow())
     for _,button in ipairs({event,progress}) do
         button.click()
         tick()
-        assert(not catalog:isShow() and body:isShow() and body.left>area(book) and body.top>=0.15)
+        local body=button==progress and control("camp_growth") or body
+        assert(not catalog:isShow() and body:isShow() and body.left>0 and body.top>=0.14)
         assert(body.top+body.height<stats.top)
     end
     local festival=assert(controls["jiudou_combat:seal_festival"])
@@ -193,7 +332,7 @@ for _,wh in ipairs({{1024,768},{1920,1080},{2804,1474}}) do
     control("relic_close").click()
     tick()
     assert(not catalog:isShow() and not combat:drawer_open())
-    for _,pair in ipairs({{book,catalog},{title,control("adventure_body")},{event,body},{progress,body},{forge,body}}) do
+    for _,pair in ipairs({{book,catalog},{title,control("adventure_body")},{event,body},{progress,control("camp_growth")},{forge,body}}) do
         local entry,panel=table.unpack(pair)
         for tabs=1,2 do
             entry.click()
@@ -211,10 +350,33 @@ for _,wh in ipairs({{1024,768},{1920,1080},{2804,1474}}) do
             assert(not panel:isShow() and not combat:drawer_open())
         end
     end
+    dofile("Build/vendor/assets/war3mapUI/jiudou_rogue_reward/main.lua")
+    local cards=UIKit("jiudou_rogue_reward")
+    cards:show({})
+    cards:set_selected(2)
+    festival.click()
+    cards:set_remaining_seconds("7 秒")
+    assert(not control("root"):isShow() and not control("pending"):isShow())
+    festival.click()
+    assert(control("card2:selected"):isShow() and control("timer:text").value:find("7 秒"))
+    control("minimize").click()
+    festival.click()
+    assert(not control("pending"):isShow())
+    festival.click()
+    assert(control("pending"):isShow() and not control("root"):isShow())
+    festival.click()
+    cards:hide()
+    festival.click()
+    assert(not control("root"):isShow() and not control("pending"):isShow())
+    festival.click()
+    cards:show({})
+    assert(not control("root"):isShow())
+    cards:hide()
+    festival.click()
     adventure.stop()
     sealClose()
     stop()
-    print("PASS HUD",wh[1],wh[2],"six hammers, counters, tracking, auto-open guard, drawer handoff")
+    print("PASS HUD",wh[1],wh[2],"seven icons, altar, scoreboard, growth gate, six hammers, relic grid, auto-open guard, drawer handoff")
 end
 
 -- 资源条上的原生按钮会截获鼠标事件。模拟实际 1.27 客户端的食物槽坐标。

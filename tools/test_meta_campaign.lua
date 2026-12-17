@@ -36,11 +36,15 @@ JiuDou.core.lifecycle={acquire=function(_,cleanup) cleanup() return {own=functio
 JiuDou.core.resource={trigger=function(_,t) return t end}
 JiuDou.core.events={on=function() end}
 JiuDou.publish("gameplay.runMode.match",{summary=function() return summary end})
-JiuDou.publish("gameplay.hero.stats",{set_permanent=function(unit,dmg,hp)
+JiuDou.publish("gameplay.hero.stats",{set_source=function(unit,key,values)
+    unit[key]=values
+    return true
+end,set_permanent=function(unit,dmg,hp)
     unit.dmg,unit.hp=dmg,hp
     return true
 end})
 local catalog=import("gameplay/adventure/catalog")
+import("gameplay/meta/items")
 local meta=import("gameplay/meta/cultivation")
 local heroes=import("gameplay/meta/heroes")
 local achievements=import("gameplay/meta/achievements")
@@ -64,6 +68,7 @@ local function begin(index,branch)
     local code=heroes.list[index].code
     local roster={{playerId=0,unit=unit,rawcode=code}}
     local row={heroCode=code,branch=branch,deaths=1,bossCount=9,occupied=3,
+        equipmentSeen={[1]=true,[6]=true},relicSeen={[1]=true,[2]=true},
         catalog=catalog.encode({[1]=true,[2]=true},{[1]=true}),powers={1,2,3}}
     summary={category="PVE",stage=1,elapsed=360,runId=assert(archive.begin_run(9,"meta",roster)),
         players={[0]=row},outcome="WIN",kills=9,killed={true,true,true,true,true,true,true,true,true}}
@@ -111,36 +116,38 @@ end
 local row,unit,v=begin(1,1)
 assert(v.power==0 and main.view(0).event.count==0)
 local r=clear(row,unit,"event")
-assert(r.eventAccepted and r.sealAccepted and r.eventPoints==2 and r.eventCount==1)
+assert(r.eventAccepted and r.sealAccepted and r.heroXP==10 and r.eventCount==1)
 assert(achievements.has(r.achievementAfter,6) and r.achievementSubmitted)
 assert(main.active_set(0)==0 and main.view(0).s.wins==1)
 main.send("upgrade",1,1,1)
 assert(main.view(0).s.levels[1]==1 and main.view(0).s.sand==2)
 row,unit,v=begin(1,1)
-assert(v.wins==1 and v.xp==60 and v.itemCount==2 and v.bondCount==1)
-assert(v.heroes.points[1]==2 and v.heroes[1][1].wins==1 and v.heroes[1][2].wins==0)
-assert(v.achievementCount==5 and v.totalDamageBp==135 and v.totalLifeBp==25)
+assert(v.wins==1 and v.xp==60 and v.equipmentCount==2 and v.relicCount==2 and v.collectionPower==0)
+assert(v.heroes.xp[1]==10)
+assert(v.achievementCount==5 and v.achievementPower==150 and v.totalDamageBp==0 and v.totalLifeBp==0)
 assert(main.active_set(0)==1 and main.view(0).s.levels[1]==1)
 r=clear(row,unit,"seal")
-assert(r.eventCount==2 and r.eventPoints==4 and r.achievementAdded==0)
+assert(r.eventCount==2 and r.heroXP==20 and r.achievementAdded==0)
 row,unit,v=begin(1,2)
-assert(v.level==1 and v.xp==120 and v.heroes.points[1]==4 and main.active_set(0)==0)
+assert(v.level==1 and v.xp==120 and v.heroes.xp[1]==20 and main.active_set(0)==0)
+assert(v.collectionPower==4 and unit["meta.collection"].attack==2 and unit["meta.collection"].intelligence==1)
 r=clear(row,unit,"event")
-assert(r.eventPoints==5 and r.eventGain==0 and row.eventUnlock and r.doubleMastery)
+assert(r.heroXP==30 and not r.eventGain and row.eventUnlock)
 assert(main.view(0).event.activeCount==2)
 
 -- 另一英雄、关卡重打、活动满档。外观按开局值启用，战力不跨英雄重复加点。
 for i=4,10 do
     row,unit,v=begin(2,1)
-    assert(v.wins==i-1 and v.heroes.points[1]==5 and v.heroes[1][2].wins==1)
+    assert(v.wins==i-1 and v.heroes.xp[1]==30)
     assert(main.view(0).event.activeCount==math.min(9,i-1))
     r=clear(row,unit,i%2==0 and "seal" or "event")
-    assert(r.eventCount==math.min(i,9) and r.eventPoints==math.min(5,2*(i-3)))
+    assert(r.eventCount==math.min(i,9) and r.heroXP==10*(i-3))
     assert((row.eventUnlock~=nil)==(i==6 or i==9))
 end
 time=event.current(time).ends
 row,unit,v=begin(3,1)
-assert(v.wins==10 and v.heroes.points[2]==5 and v.heroes.points[3]==0)
+assert(v.collectionPower==20 and v.equipment.xp[1]==10 and v.relic.xp[2]==10 and not db.JT1REL)
+assert(v.wins==10 and v.heroes.xp[2]==70 and v.heroes.xp[3]==0)
 assert(main.view(0).event.activeCount==0 and achievements.has(v.achievements,6))
 -- 战印版本头拒收，已提交的活动进度保留。下一局按旧战印版本读回。
 blocked="JT1SEAL"
@@ -148,6 +155,6 @@ r=clear(row,unit,"seal")
 assert(not r.sealAccepted and r.eventAccepted and r.eventCount==1)
 blocked=nil
 row,unit,v=begin(3,1)
-assert(main.view(0).s.wins==10 and v.wins==11 and v.heroes.points[3]==2)
+assert(main.view(0).s.wins==10 and v.wins==11 and v.heroes.xp[3]==10)
 assert(codec.decode_event(db.JT1EVT).count==1 and db.JT1PVE=="1")
 print("PASS six-stage progression, 11 victories, both reward orders, projection and independent recovery")

@@ -43,7 +43,7 @@ local function get_level_row(level)
 end
 
 local function get_auto_damage_bonus(hero)
-    local equipments = instance.get_equipment_instances(hero)
+    local equipments = instance.get_effective_equipment(hero)
     local passive_bonus = passive.get_stat_bonus(equipments)
     local combo_bonus = combo.get_stat_bonus(equipments)
     return passive_bonus.autoDamageBonus + combo_bonus.autoDamageBonus
@@ -112,7 +112,22 @@ local function execute(hero, equipment, row, target)
 end
 
 local function execute_effect(hero, effect, target)
-    execute(hero, instance.get_by_uid(effect.uid), effect, target)
+    execute(hero, effect.equipment, effect, target)
+end
+
+-- HUD 和结算共用同一键。只有击杀触发按英雄共享冷却，其余按装备实例计算。
+local function cooldown_key(kind, uid, source, event)
+    if event == "on_kill" then return kind .. ":" .. source end
+    if kind == "auto" then return "auto:" .. uid end
+    return "passive:" .. uid .. ":" .. source
+end
+
+-- 本地 UI 不调用 state_for、事件分发或随机判定。
+function module.cooldown_view(hero, kind, uid, source, event)
+    local key = cooldown_key(kind, uid, source, event)
+    local state = states[hero]
+    local until_time = state and state.cooldowns[key]
+    return key, math.max(0, (until_time or 0) - now)
 end
 
 local function trigger_equipment_event(hero, event_type, target)
@@ -122,18 +137,17 @@ local function trigger_equipment_event(hero, event_type, target)
     event_sequence = event_sequence + 1
     local current_event = event_sequence
     local state = state_for(hero)
-    local equipments = instance.get_equipment_instances(hero)
+    local equipments = instance.get_effective_equipment(hero)
     for _, equipment in ipairs(equipments) do
         if equipment.autoSkillId ~= nil then
             local row = config.autoSkills[equipment.autoSkillId]
             if row ~= nil and row.eventType == event_type then
-                local cooldown_key = event_type == "on_kill" and ("auto:" .. equipment.autoSkillId)
-                    or ("auto:" .. equipment.uid)
-                if now >= (state.cooldowns[cooldown_key] or 0) then
+                local key = cooldown_key("auto", equipment.uid, equipment.autoSkillId, event_type)
+                if now >= (state.cooldowns[key] or 0) then
                     local roll_key = current_event * 100000 + equipment.uid
                     local generator = JiuDou.module("gameplay.equipment.generator")
                     if generator.roll_percent(roll_key, row.chance) then
-                        state.cooldowns[cooldown_key] = now + math.max(0, tonumber(row.internalCooldown) or 0)
+                        state.cooldowns[key] = now + math.max(0, tonumber(row.internalCooldown) or 0)
                         execute(hero, equipment, row, target)
                     end
                 end
@@ -141,10 +155,9 @@ local function trigger_equipment_event(hero, event_type, target)
         end
     end
     for _, effect in ipairs(passive.get_event_effects(equipments, event_type, current_event)) do
-        local cooldown_key = event_type == "on_kill" and ("passive:" .. effect.sourceId)
-            or ("passive:" .. effect.uid .. ":" .. effect.sourceId)
-        if now >= (state.cooldowns[cooldown_key] or 0) then
-            state.cooldowns[cooldown_key] = now + math.max(0, tonumber(effect.internalCooldown) or 0)
+        local key = cooldown_key("passive", effect.uid, effect.sourceId, event_type)
+        if now >= (state.cooldowns[key] or 0) then
+            state.cooldowns[key] = now + math.max(0, tonumber(effect.internalCooldown) or 0)
             execute_effect(hero, effect, target)
         end
     end
@@ -155,27 +168,28 @@ local function process_interval()
     for _, hero in ipairs(heroes) do
         if is_alive(hero) then
             local state = state_for(hero)
-            local equipments = instance.get_equipment_instances(hero)
+            local equipments = instance.get_effective_equipment(hero)
             event_sequence = event_sequence + 1
             local current_event = event_sequence
             for _, equipment in ipairs(equipments) do
                 if equipment.autoSkillId ~= nil then
                     local row = config.autoSkills[equipment.autoSkillId]
+                    local key = cooldown_key("auto", equipment.uid, equipment.autoSkillId, "on_interval")
                     if row ~= nil and row.eventType == "on_interval"
-                        and now >= (state.cooldowns["auto:" .. tostring(equipment.uid)] or 0) then
+                        and now >= (state.cooldowns[key] or 0) then
                         local generator = JiuDou.module("gameplay.equipment.generator")
                         if generator.roll_percent(current_event * 100000 + equipment.uid, row.chance) then
                             execute(hero, equipment, row, nil)
-                            state.cooldowns["auto:" .. tostring(equipment.uid)] = now + math.max(TICK, tonumber(row.interval) or 0)
+                            state.cooldowns[key] = now + math.max(TICK, tonumber(row.interval) or 0)
                         end
                     end
                 end
             end
             for _, effect in ipairs(passive.get_event_effects(equipments, "on_interval", current_event)) do
-                local cooldown_key = "passive:" .. tostring(effect.uid) .. ":" .. tostring(effect.sourceId)
-                if now >= (state.cooldowns[cooldown_key] or 0) then
+                local key = cooldown_key("passive", effect.uid, effect.sourceId, "on_interval")
+                if now >= (state.cooldowns[key] or 0) then
                     execute_effect(hero, effect, nil)
-                    state.cooldowns[cooldown_key] = now + math.max(TICK, tonumber(effect.internalCooldown) or 0)
+                    state.cooldowns[key] = now + math.max(TICK, tonumber(effect.internalCooldown) or 0)
                 end
             end
         end

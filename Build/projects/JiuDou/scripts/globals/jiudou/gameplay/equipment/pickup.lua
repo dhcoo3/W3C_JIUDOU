@@ -97,32 +97,50 @@ local function has_equipment_in_inventory(hero, equipment)
     return false
 end
 
+-- 事件可能先于原生物品栏写入。按真实槽位确认，尤其不能把信使地面合成的产物记入图鉴。
+local function record_in_bag(carrier, equipment)
+    for slot = 0, 5 do
+        local item = instance.get_item_in_slot(carrier, slot)
+        if item and instance.get_by_item(item) == equipment then
+            instance.record_acquired(carrier, equipment)
+            return true
+        end
+    end
+    return false
+end
+
 --- 在原生拾取事件完成物品栏写入后，重新应用装备效果。
 --- 使用实例 UID 判断是否已进入物品栏，不能直接比较 Lua 侧的 item 句柄对象。
 ---@param hero unit 拾取装备的英雄
 ---@param equipment EquipmentInstance 被拾取装备实例
+---@param carrier unit 英雄或本人信使
 ---@return boolean applied 是否已在物品栏中生效
-local function apply_pickup_after_inventory_update(hero, equipment)
-    if hero == nil or equipment == nil or instance.get_hero_state(hero) == nil then
+local function apply_pickup_after_inventory_update(hero, equipment, carrier)
+    if hero == nil or equipment == nil or instance.get_inventory_owner(carrier) ~= hero then
         return false
+    end
+    if carrier ~= hero then
+        -- 信使只记录入包，不刷新英雄属性、被动或自动技能。
+        return record_in_bag(carrier, equipment)
     end
     if not has_equipment_in_inventory(hero, equipment) then
         return false
     end
+    instance.record_acquired(hero, equipment)
     if on_changed ~= nil then
         on_changed(hero, equipment, "pickup")
     end
     return true
 end
 
-local function schedule_pickup_apply(hero, equipment, retries_left)
+local function schedule_pickup_apply(hero, equipment, retries_left, carrier)
     local function try_apply()
-        if apply_pickup_after_inventory_update(hero, equipment) then
+        if apply_pickup_after_inventory_update(hero, equipment, carrier) then
             return
         end
         if retries_left > 0 then
-            schedule_pickup_apply(hero, equipment, retries_left - 1)
-        else
+            schedule_pickup_apply(hero, equipment, retries_left - 1, carrier)
+        elseif carrier == hero then
             print("警告：装备拾取后未进入物品栏，未应用属性，uid=" .. tostring(equipment.uid))
         end
     end
@@ -197,11 +215,9 @@ local function on_pickup()
     if equipment == nil then
         return
     end
-    -- 信使等代理背包只保存装备实例，不会触发英雄装备属性、被动或自动技能刷新。
-    if instance.is_inventory_proxy(carrier) then
-        return
-    end
-    schedule_pickup_apply(hero, equipment, PICKUP_APPLY_MAX_RETRIES)
+    -- 原生事件可能先于槽位写入。已在包中则立即记录，否则与装备生效共用延迟核验。
+    if record_in_bag(carrier, equipment) and carrier ~= hero then return end
+    schedule_pickup_apply(hero, equipment, PICKUP_APPLY_MAX_RETRIES, carrier)
 end
 
 local function on_drop()
@@ -218,6 +234,8 @@ local function on_drop()
     if equipment == nil then
         return
     end
+    -- 短时间内入包又丢弃时，延时回调可能已看不到该装备。
+    instance.record_acquired(carrier, equipment)
     if instance.is_inventory_proxy(carrier) then
         return
     end
@@ -228,7 +246,7 @@ local function scan_inventory(carrier)
     for slot = 0, 5 do
         local item_handle = instance.get_item_in_slot(carrier, slot)
         if item_handle ~= nil then
-            ensure_instance(item_handle)
+            instance.record_acquired(carrier, ensure_instance(item_handle))
         end
     end
 end

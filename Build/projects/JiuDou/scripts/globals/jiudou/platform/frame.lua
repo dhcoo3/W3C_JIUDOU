@@ -197,13 +197,12 @@ end
 function module.hide_hero_detail(state)
     local api = refresh_japi()
     if not api.DzSimpleFrameFindByName or not api.DzSimpleFrameShow then return end
-    local detail = state.detail
-    if not detail then
-        detail = api.DzSimpleFrameFindByName("SimpleInfoPanelUnitDetail", 0)
-        if not detail or detail == 0 then return end
-        state.detail = detail
-    end
-    if not state.hidden or (api.KKSimpleFrameIsVisible and api.KKSimpleFrameIsVisible(detail)) then
+    -- 重建控制台时同名节点的句柄也可能更新。缺少可见性接口时不能仅凭缓存跳过。
+    local detail = api.DzSimpleFrameFindByName("SimpleInfoPanelUnitDetail", 0)
+    if not detail or detail == 0 then return end
+    local changed = state.detail ~= detail
+    state.detail = detail
+    if changed or not state.hidden or not api.KKSimpleFrameIsVisible or api.KKSimpleFrameIsVisible(detail) then
         api.DzSimpleFrameShow(detail, false)
         state.hidden = true
     end
@@ -213,8 +212,9 @@ function module.release_hero_detail(state)
     if not state.hidden then return end
     -- 直接从英雄切换到信使时，游戏可能沿用隐藏状态。只在单选时交还详情面板。
     local api = refresh_japi()
-    if not api.KKSimpleFrameIsVisible or not api.KKSimpleFrameIsVisible(state.detail) then
-        api.DzSimpleFrameShow(state.detail, true)
+    local detail = api.DzSimpleFrameFindByName("SimpleInfoPanelUnitDetail", 0)
+    if detail and detail ~= 0 and (not api.KKSimpleFrameIsVisible or not api.KKSimpleFrameIsVisible(detail)) then
+        api.DzSimpleFrameShow(detail, true)
     end
     state.hidden, state.detail = nil, nil
 end
@@ -237,7 +237,18 @@ function module.ability_ids(unit, out)
     return true
 end
 
---- 只让单选的本地英雄使用自定义信息面板，多选时保留原生编队栏。
+local function read_unit_state(unit, state)
+    local getter, convert = refresh_japi().GetUnitState, J.Common.ConvertUnitState
+    if not getter or not convert then return end
+    local ok, value = pcall(getter, unit, convert(state))
+    if ok and type(value) == "number" then return value end
+end
+
+function module.unit_weapon_stats(unit)
+    return read_unit_state(unit, 0x20), read_unit_state(unit, 0x16)
+end
+
+--- 返回指定单位是否选中、是否单选，以及客户端确认单选时的当前单位。
 function module.single_selection(unit, player)
     local api = refresh_japi()
     local single = false
@@ -251,7 +262,7 @@ function module.single_selection(unit, player)
     -- 底栏跟随本机预览窗口。快速切换时同步选择事件可能还未到达。
     if type(api.DzGetSelectedLeaderUnit) == "function" then
         local ok, leader = pcall(api.DzGetSelectedLeaderUnit)
-        if ok and leader and leader ~= 0 then return leader == unit, true end
+        if ok and leader and leader ~= 0 then return leader == unit, true, single and leader or nil end
     end
     local selected = J.Common.IsUnitSelected(unit, player)
     return selected, single or selected
@@ -268,6 +279,50 @@ function module.command_binding(button)
     if ok and valid and type(ability) == "number" and type(order) == "number" then
         return ability, order
     end
+end
+
+-- 1.27 会反复显示原生指令，学习时将命中区域一并移出。关闭时与 HUD 共用格心，
+-- 不用 DzFrameGetPointRelative 返回的内部父节点（不能作为 SetPoint 的 Frame）。
+function module.learning_commands(state,open,center)
+    local api=refresh_japi()
+    if not open and not state.hiddenCommands then return end
+    local movable=api.DzFrameClearAllPoints and api.DzFrameSetAbsolutePoint
+    state.hiddenCommands=state.hiddenCommands or {}
+    for i=0,11 do
+        local button=state.buttons[i]
+        local saved=state.hiddenCommands[i]
+        if button and open then
+            if not saved and movable then
+                state.hiddenCommands[i]=button
+                api.DzFrameClearAllPoints(button)
+                api.DzFrameSetAbsolutePoint(button,module.POINT_CENTER,-1,-1)
+            elseif not movable and api.DzSimpleFrameShow then
+                state.hiddenCommands[i]=button
+                api.DzSimpleFrameShow(button,false)
+            end
+        elseif saved then
+            if movable then
+                local x,y=center(i)
+                api.DzFrameClearAllPoints(saved)
+                api.DzFrameSetAbsolutePoint(saved,module.POINT_CENTER,x,y)
+            else
+                local ability,order=module.command_binding(saved)
+                if ability~=0 or order~=0 then api.DzSimpleFrameShow(saved,true) end
+            end
+            state.hiddenCommands[i]=nil
+        end
+    end
+    if not open then state.hiddenCommands=nil end
+end
+
+-- 点击前重新校验命令，防止快速切页后把学习操作送到攻击或施法按钮。
+function module.click_research(button, expected)
+    local api=refresh_japi()
+    if not button or not api.KKCommandButtonClick then return false end
+    local _,order=module.command_binding(button)
+    if order~=expected then return false end
+    api.KKCommandButtonClick(button,1)
+    return true
 end
 
 -- 读取当前技能实例的剩余冷却（秒）。不能缓存技能句柄，技能变身或重学会换实例。
@@ -453,7 +508,9 @@ end
 
 -- 技能、装备、英雄属性共用同一个命令栏提示。War3 会在技能刷新时主动 Show，
 -- 因此只在进入和离开时改变锚点，不在渲染循环中反复隐藏或显示。
-local tooltip_owner, parked_tip
+-- 热加载时仍须能恢复热加载前移出屏幕的那个原生提示框。
+local tooltip = JiuDou.platform.frame and JiuDou.platform.frame._tooltip or {}
+module._tooltip = tooltip
 
 local function anchor_tip(target, x, y)
     japi.DzFrameClearAllPoints(target)
@@ -476,21 +533,21 @@ local function park_tip()
         tip.faded = module.set_alpha(target, 0)
         module.set_visible(target, false)
     end
-    parked_tip = tip
+    tooltip.parked = tip
 end
 
 --- 自绘面板接管命令栏提示。延迟渲染只能重试当前面板，不能抢回已交给其他面板的提示。
 function module.suspend_native_tooltip(owner, retry)
-    if retry and tooltip_owner ~= owner then return false end
-    tooltip_owner = owner
-    if not parked_tip then park_tip() end
+    if retry and tooltip.owner ~= owner then return false end
+    tooltip.owner = owner
+    if not tooltip.parked then park_tip() end
     return true
 end
 
 function module.release_native_tooltip(owner)
-    if tooltip_owner ~= owner then return end
-    local tip = parked_tip
-    tooltip_owner, parked_tip = nil, nil
+    if tooltip.owner ~= owner then return end
+    local tip = tooltip.parked
+    tooltip.owner, tooltip.parked = nil, nil
     if not tip or module.get_tooltip() ~= tip.target then return end
     -- 先收起旧内容，再恢复位置。是否显示下一条提示完全由引擎决定。
     module.set_visible(tip.target, false)
@@ -585,6 +642,58 @@ function module.set_text(target, value)
     end
 
     japi.DzFrameSetText(target, value)
+end
+
+--- 创建居中显示在单位原生血条上方的文本，由客户端逐帧跟随单位与镜头。
+---@param unit unit 文本跟随的单位
+---@param name string 此文本使用的唯一控件名
+---@param value string 显示文本，可包含颜色码
+---@return function|nil release 解除绑定并销毁控件，客户端不支持绑定时为空
+function module.create_overhead_text(unit, name, value)
+    refresh_japi()
+    local bind, unbind = japi.DzFrameBindWidget, japi.DzFrameUnBind
+    local get_offset = japi.DzGetUnitOverheadOffset
+    local lower_layer = japi.DzFrameGetLowerLevelFrame
+    local set_font, set_alignment = japi.DzFrameSetFont, japi.DzFrameSetTextAlignment
+    local ignore_mouse = japi.DzFrameSetIgnoreTrackEvents
+    if not (bind and unbind and get_offset and lower_layer and set_font and set_alignment and ignore_mouse) then
+        return nil
+    end
+
+    local ok, offset, root = pcall(function() return get_offset(unit), lower_layer() end)
+    if not ok or type(offset) ~= "number" or not root or root == 0 then return nil end
+    local anchor = module.create("FRAME", name, root)
+    if not anchor then return nil end
+    local label = module.create("TEXT", name .. "Text", anchor)
+    if not label then
+        module.destroy(anchor)
+        return nil
+    end
+
+    local function release()
+        unbind(anchor)
+        module.destroy(label)
+        module.destroy(anchor)
+    end
+    ok = pcall(function()
+        module.set_size(anchor, 0.15, 0.022)
+        module.set_size(label, 0.15, 0.022)
+        module.set_point(label, module.POINT_CENTER, anchor, module.POINT_CENTER, 0, 0)
+        set_font(label, "fonts.ttf", 0.015, 0)
+        set_alignment(label, 16)
+        module.set_text(label, value)
+        module.set_alpha(label, 235)
+        ignore_mouse(anchor, true)
+        ignore_mouse(label, true)
+        bind(anchor, unit, 0, 0, offset, 0, 0.013, false, true, false)
+    end)
+    if not ok then
+        pcall(unbind, anchor)
+        module.destroy(label)
+        module.destroy(anchor)
+        return nil
+    end
+    return release
 end
 
 --- 设置节点显示状态。

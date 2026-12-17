@@ -24,6 +24,11 @@ module.ids = {
     "lifesteal_percent",
     "armor_penetration",
     "damage_reduction_percent",
+    "cooldown_reduction_percent",
+    "strength_amplification_percent",
+    "agility_amplification_percent",
+    "intelligence_amplification_percent",
+    "final_damage_percent",
     "lumber_drop_bonus_percent",
     "kill_bonus_percent",
 }

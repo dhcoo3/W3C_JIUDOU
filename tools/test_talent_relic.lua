@@ -1,4 +1,4 @@
--- Offline test of the card pools, elite drops, local tracking and synchronized equip requests.
+-- Offline test of the card pools, elite drops, local pings and synchronized equip requests.
 local root = "Build/projects/JiuDou/scripts/globals/"
 local function loadgame(name) return dofile(root.."jiudou/gameplay/"..name..".lua") end
 local function noop() end
@@ -23,6 +23,8 @@ J = {Common=j}
 dofile(root.."jiudou/core/00_namespace.lua")
 dofile(root.."jiudou/core/40_random.lua")
 dofile(root.."config/roguelike.lua")
+dofile(root.."config/abilities.lua")
+loadgame("rogue/skills/trial_paths")
 local talents, config, pool = loadgame("rogue/talents"), loadgame("rogue/config"), loadgame("rogue/pool")
 local sources = {}
 JiuDou.publish("gameplay.hero.stats", {
@@ -69,8 +71,10 @@ for code, routes in pairs(talents.paths) do
         for _,id in ipairs(pool.draw(state,532,7,1)) do assert(not config.get_effect(id).branch) end
     end
 end
-assert(count==32)
-print("PASS 8 paths, 32 upgrades, 4096 offers including rerolls, caps and pending gate")
+for _, code in ipairs({"H0W0","H0E0","H0B0","H0N0","H0Z0","H0L0","H0C0","H0M0"}) do
+    assert(#talents.paths[code] == 2)
+end
+print("PASS 16 paths, "..count.." upgrades, 8192 offers including rerolls, caps and pending gate")
 
 local points = {}
 for n=1,9 do points[n] = {blockId=n,region={minX=700,maxX=900,minY=80,maxY=100}} end
@@ -128,12 +132,15 @@ for id=1,36 do
     local native=p.drops[id].item
     assert(native.code==string.format("IR%02d",id))
     assert(drops.pickup(p.ground,p,native,3))
+    local expectedFinal = id == 36 and 20 or id >= 30 and 10 or 0
+    assert((sources["relic.collection"].final_damage_percent or 0) == expectedFinal)
 end
 assert(marks==0 and #p.relics==36 and #catalog.bonds==28)
 for id=1,36 do assert(p.collected[id] and not powers.collect(p,id)) end
 for id=1,28 do assert(p.bonds[id]) end
 assert(powers.result(p).catalog=="ffffffffffffffff")
-assert(catalog.decode(powers.result(p).catalog).power==1060)
+local current=catalog.decode(powers.result(p).catalog)
+assert(current.count==36 and current.groups==28 and not current.power)
 assert(refresh==1 and offer==1 and p.rarePending)
 assert(sources["relic.collection"].skill_damage_percent>=25)
 p.pending=1
@@ -196,6 +203,9 @@ do
     local a=player(floor,0,{x=400,y=0})
     local b=player(floor,1,{x=30,y=0})
     local left=player(floor,9,{x=0,y=0})
+    local players={[0]=a,[1]=b,[9]=left}
+    local mastery=loadgame("meta/items")
+    JiuDou.publish("gameplay.adventure.main",{collected=function(id) return players[id].collected end})
     local kill={kind="elite",blockId=1,x=0,y=0}
     a.misses[1],b.misses[1],b.pending=3,2,1
     local stream=b.streams[1].state
@@ -206,11 +216,14 @@ do
     drops.tick(floor,1.25)
     local handle=a.drops[item].item
     assert(marks==1 and not a.collected[item] and not b.collected[item])
+    assert(not mastery.seen(0,"relic")[item] and not mastery.seen(1,"relic")[item])
     assert(not drops.pickup(floor,left,handle,1.25))
     assert(not drops.pickup(floor,a,{},1.25))
     assert(drops.pickup(floor,b,handle,1.25))
     assert(not drops.pickup(floor,a,handle,1.25))
     assert(not a.collected[item] and b.collected[item] and not left.collected[item])
+    local frozen=mastery.snapshot(0,"relic")
+    assert(not frozen[item] and mastery.seen(1,"relic")[item] and not mastery.seen(9,"relic")[item])
     assert(not a.drops[item] and not b.drops[item] and marks==0 and labels==0)
     assert(catalog.decode(powers.result(b).catalog).items[item] and not catalog.decode(powers.result(a).catalog).items[item])
     for _,v in ipairs(drops.pools[1]) do if v~=item then powers.collect(a,v) end end
@@ -224,6 +237,7 @@ do
     assert(drops.kill(a,kill,3)==item)
     assert(drops.pickup(floor,a,a.drops[item].item,3.25))
     assert(a.collected[item] and #a.relics==4 and #b.relics==1 and not next(floor.list))
+    assert(mastery.seen(0,"relic")[item] and not frozen[item])
     -- 同名物件可同时落地，先拿走一件不能清空其余副本。
     local first
     for k=1,5 do
@@ -243,14 +257,17 @@ do
     drops.stop(floor)
     assert(marks==0 and labels==0 and not next(floor.first) and not next(floor.list))
     powers.stop(a) powers.stop(b) powers.stop(left)
-    print("PASS shared drops, killer pity, public labels, no walkover, native pickup once, leavers, duplicates, parallel copies, archive ownership")
+    print("PASS shared drops, killer pity, public labels, no walkover, native pickup once, leavers, duplicates, parallel copies, mastery ownership and frozen results")
 end
 
 -- 从按钮进入真实图鉴，检验页面切换、组合补齐与本地定位。
 local controls, sent = {}, {}
 local function node(key)
     local c={}
-    for _,key in ipairs({"relation","texture","fontSize","size","show"}) do c[key]=function(self) return self end end
+    for _,key in ipairs({"relation","fontSize","size","textAlign"}) do c[key]=function(self) return self end end
+    function c:show(v) self.visible=v return self end
+    function c:texture(v) self.image=v return self end
+    function c:alpha(v) self.opacity=v return self end
     function c:onEvent(_,fn) self.click=fn end
     function c:text(t) self.value=t return self end
     controls[key]=c
@@ -270,42 +287,82 @@ death.blockId=1
 local live={[1]={[451]=enemy}}
 local function update(now) panel.update(p,nil,false,now,live) end
 local function c(id) return assert(controls["jiudou_rogue_reward:relic_"..id]) end
+local pings={}
+j.PingMinimapEx=function(x,y,seconds)
+    assert(seconds==2)
+    pings[#pings+1]={x,y}
+end
 update(0)
 c("open").click()
 update(0)
-assert(c("detail").value:find("二次闪电"))
-c("mate").click()
-update(0)
-assert(c("effect").value:find("双生魔镜"))
-for _,k in ipairs({10,11,12,23,25,1}) do
-    c("pagination").click()
-    update(0)
-    assert(c("effect").value:find(catalog.bonds[k][3],1,true))
+local visited={}
+for id,item in ipairs(catalog.items) do
+    c("entry"..id).click()
+    assert(c("name").value:find(item[1]) and c("effect").value==item[2])
+    assert(c("portrait").image==string.format("relic-%02d",id))
+    assert(c("icon"..id).image==c("portrait").image and c("icon"..id).opacity<255)
+    local related,links={},{}
+    for k,bond in ipairs(catalog.bonds) do
+        for _,v in ipairs(bond[2]) do
+            if v==id then
+                related[#related+1]=k
+                for _,other in ipairs(bond[2]) do links[other]=true end
+            end
+        end
+    end
+    for i,k in ipairs(related) do
+        if i>1 and i%2==1 then assert(c("next").visible) c("next").click() end
+        for v=1,36 do
+            assert(c("rim"..v).image==(v==id and "relic-current" or links[v] and "relic-linked" or "relic-rim"))
+        end
+        local pos=2-i%2
+        local def=catalog.bonds[k]
+        assert(c("card"..pos).visible and c("group"..pos).value:find(def[1]))
+        assert(c("bonus"..pos).value==def[3])
+        for _,v in ipairs(def[2]) do assert(c("members"..pos).value:find(catalog.items[v][1])) end
+        if #def[2]==9 then assert(select(2,c("members"..pos).value:gsub("|n",""))==2) end
+        visited[k]=true
+    end
+    if #related%2==1 then assert(not c("card2").visible) end
+    if #related>2 then
+        c("next").click()
+        assert(c("group1").value:find(catalog.bonds[related[1]][1]))
+        c("prev").click()
+        assert(c("group"..(2-#related%2)).value:find(catalog.bonds[related[#related]][1]))
+    end
 end
-c("tab1").click()
-update(0)
+for k=1,28 do assert(visited[k]) end
+assert(#pings==0)
 local id=drops.kill(p,death,1)
 assert(id and p.pending==0)
 drops.tick(p.ground,62)
 assert(marks==0 and not p.collected[id])
 p.pending=1
 id=drops.kill(p,death,63)
-for i,v in ipairs(catalog.pools[1]) do if v==id then c("entry"..i).click() end end
+c("entry"..id).click()
 update(63)
-c("track").click()
-update(63)
-assert(c("hint").value:find("拾取 东 604"))
+assert(c("target").value:find("地面遗物"))
+j.GetLocalPlayer=function() return 1 end
+c("ping").click()
+assert(#pings==0)
+j.GetLocalPlayer=function() return 0 end
+c("ping").click()
+for t=64,122 do update(t) end
+assert(#pings==1 and pings[1][1]==600 and pings[1][2]==65)
 drops.tick(p.ground,124)
+live[1][452]={x=320,y=60}
+c("ping").click()
 update(124)
-assert(c("hint").value:find("精英 东 304"))
-enemy.dead=true
+assert(c("target").value:find("本区精英") and pings[2][1]==300)
+enemy.dead,live[1][452].dead=true,true
 update(130)
-assert(c("hint").value:find("刷新点 东 805"))
+c("ping").click()
+assert(c("target").value:find("精英刷新点") and pings[3][1]==800)
 p.pending=1
 for _,other in ipairs(catalog.pools[1]) do if other~=id then powers.collect(p,other) end end
 assert(drops.kill(p,death,131)==id)
 update(131)
-assert(c("hint").value:find("拾取 东 604"))
+assert(c("target").value:find("地面遗物"))
 hero.x=600
 drops.tick(p.ground,132)
 assert(not p.collected[id] and marks==1)
@@ -314,32 +371,24 @@ update(132)
 update(160)
 assert(labels==0 and marks==0 and p.collected[id] and #sent==0)
 assert(#p.relics==4 and p.bonds[10] and p.bonds[11])
-c("tab2").click()
-update(161)
-for page=1,4 do
-    for k=1,7 do
-        c("group"..k).click()
-        update(161)
-        assert(c("effect").value:find(catalog.bonds[(page-1)*7+k][3],1,true))
-    end
-    c("pageTurn2").click()
-    update(161)
+assert(c("icon"..id).opacity==255 and c("status").value:find("已收集"))
+assert(c("target").value:find("精英刷新点") and #pings==3)
+c("rewards").click()
+assert(c("rewardPanel").visible)
+for i,n in ipairs({3,6,9,12,18,24,30,36}) do
+    local value=c("reward"..i).value
+    assert(value:find(i==1 and "已达成" or "4/"..n,1,true))
+    assert(value:find(catalog.milestones[i][2],1,true))
 end
-c("group2").click()
-update(162)
-c("chase").click()
-update(162)
-assert(c("hint").value:find("猎手印记"))
-powers.collect(p,3)
+powers.collect(p,5)
+powers.collect(p,6)
 update(163)
-assert(c("hint").value:find("穿云箭袋"))
-powers.collect(p,4)
-update(164)
-assert(c("chase").value=="组合已激活" and c("cancel").value=="未追踪")
-c("tab3").click()
-update(165)
+c("entry5").click()
+assert(c("group1").value:find("已激活") and c("group2").value:find("未激活"))
 assert(c("reward2").value:find("已达成") and #sent==0)
+c("rewards").click()
+assert(not c("rewardPanel").visible)
 panel.stop()
 powers.stop(p)
 assert(not next(sources))
-print("PASS catalog, tracking ground/live/fallback, expiry, pickup, linked follow, progress and local-only UI")
+print("PASS 36 relics, 28 bonds, all linked borders, rewards, local transient ping, expiry, pickup")

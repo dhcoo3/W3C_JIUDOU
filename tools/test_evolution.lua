@@ -22,6 +22,7 @@ end
 local houyi, monkey, bull, arthas = table.unpack(heroes)
 local timers, triggers, buttons, summons, errors = {}, {}, {}, {}, {}
 local arrows, visuals, flashes = {}, {}, {}
+local sunbirds, q_slows = {}, {}
 local enemies, enum, actor, spell, sender, message, sync_trigger, attacker
 local source, event_damage, cooldowns, serial, now = nil, 0, 0, 100, 0
 local target_x, target_y, level, primary, bow = 0, 0, 1, 100, false
@@ -44,7 +45,12 @@ end
 function tip:set_text(text) self.text = text end
 function tip:show() self.visible = true self.shows = (self.shows or 0)+1 return true end
 function tip:hide() self.visible = false self.hides = (self.hides or 0)+1 end
-function UIKit(name) return name == "jiudou_skill_tooltip" and tip or {} end
+local combat={}
+function UIKit(name) return name == "jiudou_skill_tooltip" and tip or combat end
+dofile("Build/vendor/assets/war3mapUI/jiudou_combat/main.lua")
+local function coverChoice()
+    combat:open_drawer(combat,function() combat:release_drawer(combat) end,true)
+end
 local function schedule_frame(callback, repeating)
     local ticket = {fn = callback, repeating = repeating}
     frame_timers[#frame_timers + 1] = ticket
@@ -116,13 +122,23 @@ local j = {
     UNIT_STATE_MAX_LIFE = "max", UNIT_STATE_LIFE = "life",
     GetUnitState = function(u, field) return u.alive and (u[field] or 100) or 0 end,
     SetUnitState = function(u, field, value) u[field] = value end,
-    IssueTargetOrder = function(u, order, target) u.order, u.target = order, target end,
+    IssueTargetOrder = function(u, order, target)
+        u.order, u.target = order, target
+        if order == "slow" then
+            assert(u.code == uid("u0H4"))
+            q_slows[#q_slows + 1] = {caster = u, target = target, time = now}
+        end
+    end,
     GetUnitAbilityLevel = function(u, id)
         if id == uid("R0E4") then return u.sacrifice and 1 or 0 end
         if id == uid("A0E4") and u.sacrifice then return 0 end
+        if id == uid("Avul") then return u.invulnerable and 1 or 0 end
         return u.skills and u.skills[id] or level
     end,
     GetUnitX = function(u) return u.x end, GetUnitY = function(u) return u.y end,
+    SetUnitX = function(u, x) u.x = x end, SetUnitY = function(u, y) u.y = y end,
+    GetUnitFlyHeight = function(u) return u.flyHeight or 0 end,
+    SetUnitFlyHeight = function(u, height) u.flyHeight = height end,
     GetSpellTargetX = function() return target_x end, GetSpellTargetY = function() return target_y end,
     Player = identity, GetPlayerId = identity, GetLocalPlayer = zero,
     GetOwningPlayer = function(u) return u.id end, GetUnitFacing = zero,
@@ -157,6 +173,7 @@ local j = {
     end,
     DestroyEffect = function(effect) effect.destroyed = true end,
     SetUnitScale = function(u, scale) u.scale = scale end,
+    UnitApplyTimedLife = function(u, buff, seconds) u.timedLife = {buff, seconds} end,
     SetUnitVertexColor = function(u, r, g, b) u.tint = {r, g, b} end,
     SetUnitFacing = function(u, angle) u.facing = angle end,
     CreateTimer = box, PauseTimer = noop, DestroyTimer = function(t) t.dead = true end,
@@ -167,11 +184,16 @@ local j = {
     CreateUnit = function(owner, code, x, y)
         serial = serial + 1
         local u = unit(serial, x, y)
+        u.code = code
+        u.createdAt = now
         if code == uid("u0W1") then
             assert(owner == monkey.id)
             summons[#summons + 1] = u
         elseif code == uid("u0H2") then
             arrows[#arrows + 1] = u
+        elseif code == uid("u0H3") then
+            assert(owner == houyi.id)
+            sunbirds[#sunbirds + 1] = u
         end
         return u
     end,
@@ -205,7 +227,9 @@ dofile(root .. "config/abilities.lua")
 dofile(root .. "config/roguelike.lua")
 JiuDou.publish("gameplay.hero.stats", {
     get_stat = function(u, key)
+        if key == "attack" then return u.attack or 150 end
         if key == "damage_reduction_percent" then return u.damageReduction end
+        if key == "cooldown_reduction_percent" then return u.cooldownReduction end
     end,
     get_primary_attribute = function() return "agility" end, get_primary_value = function() return primary end,
     get_skill_damage_bonus_percent = zero, get_basic_attack_bonus_percent = zero,
@@ -218,7 +242,10 @@ JiuDou.publish("gameplay.hero.stats", {
         u.lowBonus = nil
     end,
 })
-JiuDou.publish("platform.effect", {is_available = function() return false end})
+JiuDou.publish("platform.effect", {
+    is_available = function() return false end,
+    set_size = function(effect, scale) effect.scale = scale end,
+})
 local native_tip, other_command = {x = 0.78, y = 0.15, moves = 0}, {}
 local frames = load("platform/frame")
 local dz = JiuDou.runtime.japi
@@ -264,7 +291,9 @@ local function track_effect(show)
 end
 field.effect, field.hold = track_effect(field.effect), track_effect(field.hold)
 local evolution = gameplay("evolution/main")
+gameplay("skill/cooldown")
 local preview, tooltip = gameplay("skill/preview"), gameplay("skill/tooltip")
+local animation_timing = gameplay("rogue/animation_timing")
 local handlers = {}
 for _, name in ipairs({"houyi", "hero_damage", "wukong", "arthas"}) do
     handlers[#handlers + 1] = gameplay("rogue/skills/" .. name)
@@ -288,6 +317,8 @@ local function finish()
     for _, trigger in ipairs(triggers) do assert(trigger.dead, "trigger leak") end
     for _, summon in ipairs(summons) do assert(not summon.alive, "summon leak") end
     for _, arrow in ipairs(arrows) do assert(not arrow.alive, "arrow carrier leak") end
+    for _, bird in ipairs(sunbirds) do assert(not bird.alive, "sunbird leak") end
+    for _, slow in ipairs(q_slows) do assert(not slow.caster.alive, "Q slow caster leak") end
     for _, visual in ipairs(visuals) do assert(visual.destroyed, "target effect leak") end
     render()
     for _, timer in ipairs(frame_timers) do assert(timer.destroyed, "UI timer leak") end
@@ -305,6 +336,100 @@ local function reset(...)
     end
 end
 local function first(hero, skill) return preview.build(hero, skill).levels[1] end
+
+if arg[1] == "summon-hud" then
+    local undead,monkeys=handlers[4],handlers[3]
+    local create=j.CreateUnit
+    local ghoul,wyrm
+    j.CreateUnit=function(owner,code,x,y)
+        local spawned=create(owner,code,x,y)
+        if code==uid("u0E1") then ghoul=ghoul or spawned end
+        if code==uid("u0E2") then wyrm=spawned end
+        return spawned
+    end
+    j.UnitAddAbility=function(u,code)
+        if code==uid("R0E4") then u.sacrifice=true end
+        return true
+    end
+    j.UnitRemoveAbility=function(u,code)
+        if code==uid("R0E4") then u.sacrifice=false end
+    end
+    j.GetKillingUnit=function() return monkey end
+    local target=unit(1000,500)
+    local impact_texts={}
+    JiuDou.core.events.on("combat.hit_resolved",function(hit)
+        if hit.target==target then impact_texts[#impact_texts+1]=hit end
+    end)
+    local function check_hit(summon,snapshot,expected)
+        assert(snapshot.damage==expected,snapshot.damage)
+        local before,before_text=target.damage,#impact_texts
+        land_attack(summon,target)
+        assert(target.damage-before==expected+1,target.damage-before)
+        if snapshot.rawcode=="u0W1" then
+            assert(#impact_texts==before_text+1,"one monkey strike must display one number")
+            assert(impact_texts[#impact_texts].amount==expected+1,"the float must include total damage")
+        end
+    end
+
+    begin("TRAINING")
+    reset(target)
+    arthas.attack,monkey.attack=313,263
+    state.get_by_hero(arthas).skills.A0E4={frost_wyrm_count_add=1}
+    local armyPreview=first(arthas,"A0E4").damages
+    assert(armyPreview[1].value==156 and armyPreview[2].value==30)
+    fire("cast",arthas,"A0E4",0,0)
+    local ghoulView,wyrmView=undead.summon_view(ghoul),undead.summon_view(wyrm)
+    assert(ghoulView.rawcode=="u0E1" and ghoulView.duration==10 and ghoulView.triggerInterval==1.5)
+    assert(wyrmView.rawcode=="u0E2" and wyrmView.duration==10 and wyrmView.triggerInterval==3)
+    check_hit(ghoul,ghoulView,156)
+    check_hit(wyrm,wyrmView,30)
+    advance(3.1)
+    arthas.attack=501
+    assert(undead.summon_view(ghoul).damage==250 and undead.summon_view(wyrm).damage==30)
+    primary=200
+    ghoulView,wyrmView=undead.summon_view(ghoul),undead.summon_view(wyrm)
+    assert(ghoulView.remaining>6 and ghoulView.remaining<7 and wyrmView.remaining==ghoulView.remaining)
+    check_hit(ghoul,ghoulView,250)
+    check_hit(wyrm,wyrmView,60)
+    arthas.x,arthas.y=ghoul.x,ghoul.y
+    fire("cast",arthas,"R0E4")
+    assert(not ghoul.alive and not undead.summon_view(ghoul) and undead.summon_view(wyrm))
+    wyrm.alive=false
+    fire("death",wyrm)
+    assert(not undead.summon_view(wyrm))
+
+    chat(1,2)
+    fire("cast",monkey,"A0W2",500,0)
+    advance(0.8)
+    local clone=assert(summons[1])
+    local cloneView=monkeys.summon_view(clone)
+    assert(cloneView.rawcode=="u0W1" and cloneView.duration==evolution.CLONE_SECONDS)
+    assert(first(monkey,"A0W4").damages[1].value==52 and first(monkey,"A0W2").damages[2].value==52)
+    check_hit(clone,cloneView,52)
+    state.get_by_hero(monkey).skills.A0W2={clone_power=50}
+    monkey.attack=411
+    assert(first(monkey,"A0W4").damages[1].value==123 and first(monkey,"A0W2").damages[2].value==123)
+    check_hit(clone,monkeys.summon_view(clone),123)
+    JiuDou.core.events.emit("skill.copy_switched",{hero=monkey,from="A0W2"})
+    assert(not clone.alive and not monkeys.summon_view(clone))
+
+    local count=#summons
+    for i=1,10 do
+        fire("death",unit(1100+i))
+        if #summons>count then break end
+    end
+    local passive=assert(summons[count+1])
+    assert(monkeys.summon_view(passive).duration==15)
+    check_hit(passive,monkeys.summon_view(passive),123)
+    advance(15.1)
+    assert(monkeys.summon_view(passive).remaining==0)
+    passive.alive=false -- 模拟原生定时生命带来的死亡事件。
+    fire("death",passive)
+    assert(not monkeys.summon_view(passive))
+    finish()
+    print("PASS summon HUD damage matches battle, timer, sacrifice, death and borrowed skill cleanup")
+    return
+end
 
 -- 正式对局 B 路线，覆盖升级暂停、过期包、重复点击、防串号、阵亡和未学习。
 begin()
@@ -326,6 +451,10 @@ local panel = "jiudou_rogue_reward:evolution"
 assert(buttons[panel].width <= 0.30)
 buttons[panel .. "_collapse"].click()
 assert(buttons[panel .. "_min"].visible and not buttons[panel].visible)
+coverChoice()
+assert(not buttons[panel .. "_min"].visible and not buttons[panel].visible)
+combat:close_meta()
+assert(buttons[panel .. "_min"].visible)
 buttons[panel .. "_min"].click()
 assert(evolution.pending(0) and buttons[panel].visible)
 sender, message = 0, "stale/18|1"
@@ -569,7 +698,16 @@ assert(tooltip.build_description(houyi, "A0N1"):find("主箭去回", 1, true))
 assert(evolution.describe(0, "A0N1"):find("|n") and evolution.describe(0, "A0N2") == "")
 reset(line)
 fire("cast", monkey, "A0W2", 500)
+assert(monkey.x == 0 and #summons == 0 and line.hits == 0, "W must leave the native cast uninterrupted")
+target_x, target_y = -500, -500
+advance(0.33)
+assert(monkey.x > 0 and monkey.x < 500 and monkey.flyHeight > 0, "W must visibly travel through intermediate positions")
+assert(line.hits == 0 and #summons == 0, "W must wait for landing to damage and summon")
+advance(0.47)
+assert(monkey.x == 500 and monkey.y == 0, "W must retain the spell event's target")
+assert(monkey.flyHeight == 0, "W must restore normal height on landing")
 assert(#summons == 2 and line.hits == 3 and line.damage == 120)
+assert(summons[1].timedLife[1] == uid("B0W2") and summons[1].timedLife[2] == evolution.CLONE_SECONDS)
 land_attack(summons[1], line)
 assert(line.hits == 5 and line.damage == 151)
 assert(first(monkey, "A0W2").damages[2].value == 30)
@@ -596,10 +734,14 @@ print("PASS: branch B, sync, late learning, revival, 5 bosses, all awakenings")
 
 -- 正式对局 A 路线，覆盖超时默认、技能边界、装备、18 分钟保底和施法中途清理。
 begin()
+coverChoice()
 tick(19)
+assert(not buttons[panel].visible)
 assert(evolution.pending(0))
 flashes = {}
 tick(20)
+combat:close_meta()
+assert(not buttons[panel].visible and not buttons[panel .. "_min"].visible)
 assert(evolution.summary() == "0:1:0,1:1:0,2:1:0,3:1:0")
 assert(#flashes == 6 and flashes[1].x == flashes[3].x and flashes[1].y ~= flashes[3].y)
 assert(flashes[4].model == field.fx.hit and flashes[4].x == monkey.x + 185)
@@ -625,8 +767,16 @@ assert(far.hits == 1 and first(arthas, "A0E2").area == 450)
 bull.x = 0
 land_attack(near, bull)
 assert(far.hits == 2 and first(bull, "A0B4").area == 400)
+local landing_hits = 0
+local landing_listener = JiuDou.core.events.on("combat.damage", function(report)
+    if report.source == monkey and report.target == far and report.origin == "skill.A0W2" then
+        landing_hits = landing_hits + 1
+    end
+end)
 fire("cast", monkey, "A0W2")
-assert(far.hits == 3 and first(monkey, "A0W2").area == 400)
+advance(0.8)
+JiuDou.core.events.off(landing_listener)
+assert(landing_hits == 1 and first(monkey, "A0W2").area == 400)
 tick(1080)
 assert(cooldowns == 8 and evolution.awakened(arthas))
 local third = unit(97, 200)
@@ -655,10 +805,16 @@ local beyond = unit(203, 1001, 0)
 reset(edge, outside, tip_edge, beyond)
 local original = first(houyi, "A0N1")
 assert(original.range == 900 and original.area == 100 and original.damages[1].value == 80)
+local slow_count = #q_slows
 fire("cast", houyi, "A0N1", 900)
 assert(not arrows[#arrows].tint)
+local q_trail = visuals[#visuals]
+assert(q_trail.model == "war3mapModel\\jdv_q_tail.mdx" and q_trail.x == arrows[#arrows] and q_trail.y == "origin")
 advance(0.7)
+assert(q_trail.destroyed)
 assert(edge.hits == 1 and tip_edge.hits == 1 and outside.hits == 0 and beyond.hits == 0)
+assert(#q_slows == slow_count + 2 and q_slows[slow_count + 1].target == edge and q_slows[slow_count + 2].target == tip_edge)
+assert(tooltip.build_description(houyi, "A0N1"):find("50%，持续 2 秒", 1, true))
 tick(1)
 chat(0, 2)
 tick(305, 5)
@@ -675,8 +831,11 @@ end
 attacker = nil
 state.get_by_hero(houyi).skills.A0N1 = {repeat_count_add = 2}
 flashes = {}
+slow_count = #q_slows
 fire("cast", houyi, "A0N1", 900)
 advance(1.6)
+assert(#q_slows == slow_count + 6 * #crowd)
+assert(q_slows[#q_slows].time > q_slows[slow_count + 1].time + 0.6)
 for _, target in ipairs(crowd) do
     assert(target.damage == 1 + 6 * 80 + #crowd * 60, target.damage)
 end
@@ -698,7 +857,11 @@ finish()
 print("PASS: Houyi radius, multi-round arrow, 20 detonation targets, capped effects and death cleanup")
 
 begin()
-reset(line, edge)
+local sunbird_target = unit(210, 500)
+local replacement = unit(211, 810)
+local immune = unit(212, 100)
+immune.invulnerable = true
+reset(sunbird_target, replacement, immune)
 local function count_fx(name, alive_only)
     local count = 0
     for _, v in ipairs(visuals) do
@@ -708,26 +871,101 @@ local function count_fx(name, alive_only)
     end
     return count
 end
-j.GetSpellTargetUnit = function() return line end
+local function active_birds()
+    local count = 0
+    for _, bird in ipairs(sunbirds) do if bird.alive then count = count + 1 end end
+    return count
+end
+
+local w_config = dofile(root .. "config/abilities.lua")
+local native_w, q_slow = w_config.A0N2, w_config.R0H2
+assert(native_w.Name == "召唤金乌" and native_w.DataB[1] == 0 and native_w.DataF[1] == "summonphoenix")
+assert(q_slow.DataA[1] == 0.5 and q_slow.DataB[1] == 0 and q_slow.Dur[1] == 2 and q_slow.HeroDur[1] == 2)
+local w_preview = first(houyi, "A0N2")
+assert(w_preview.range == 750 and w_preview.area == nil and w_preview.damages[1].value == 20)
+assert(tooltip.build_description(houyi, "A0N2"):find("每 0.2 秒", 1, true))
+j.GetSpellTargetUnit = function() error("W must not ask for a spell target") end
+houyi.skills = {[uid("A0N3")] = 0}
+local first_shot = #arrows + 1
 fire("cast", houyi, "A0N2")
-advance(0.1)
-assert(count_fx("trace") > 0)
+assert(active_birds() == 2 and math.abs(sunbirds[#sunbirds].x - sunbirds[#sunbirds - 1].x) == 340)
+advance(0.06)
+local shot_x = arrows[first_shot].x
+advance(0.15)
+assert(arrows[first_shot].alive and arrows[first_shot].x ~= shot_x)
+assert(sunbird_target.hits == 0)
+advance(0.06)
+assert(math.abs(arrows[first_shot + 2].createdAt - arrows[first_shot].createdAt - 0.2) < 0.00001)
+assert(sunbird_target.hits == 1 and sunbird_target.damage == 20 and immune.hits == 0 and replacement.hits == 0)
+assert(count_fx("day", true) == 0)
+houyi.x = 100
+advance(0.10)
+local orbit_x = (sunbirds[#sunbirds].x + sunbirds[#sunbirds - 1].x) / 2
+assert(math.abs(orbit_x - houyi.x) < 0.000001)
+sunbird_target.alive = false
+local retired_hits = sunbird_target.hits
+advance(0.80)
+assert(sunbird_target.hits == retired_hits and replacement.hits > 0 and count_fx("day", true) == 0)
+houyi.skills = nil
+local bursts_before = count_fx("burst")
+advance(4.85)
+assert(active_birds() == 0 and count_fx("burst") > bursts_before and replacement.hits > 40)
+local hits_at_expiry = replacement.hits
+advance(0.80)
+assert(replacement.hits > hits_at_expiry, "already launched projectiles land after the birds expire")
+for index = first_shot, #arrows do assert(not arrows[index].alive) end
+houyi.x = 0
+houyi.skills = {[uid("A0N3")] = 0}
+local w_bonuses = state.get_by_hero(houyi).skills
+w_bonuses.A0N2 = {range_add = 75, damage_percent_add = 15}
+assert(first(houyi, "A0N2").range == 825 and first(houyi, "A0N2").damages[1].value == 23)
+local damage_before = replacement.damage
+fire("cast", houyi, "A0N2")
+advance(0.07)
+local old_shot = arrows[#arrows]
+fire("cast", houyi, "A0N2")
+assert(active_birds() == 2 and not old_shot.alive)
+advance(0.46)
+assert(replacement.damage - damage_before == 23)
+houyi.skills = nil
+w_bonuses.A0N2 = nil
 houyi.animation = nil
 fire("cast", houyi, "A0N4", 500)
 assert(houyi.animation == "spell", "Houyi R animation")
 fire("cast", houyi, "A0N4", 500)
 assert(count_fx("orbit", true) == 2)
+advance(0.11)
+assert(count_fx("r_dive", true) == 2)
 houyi.alive = false
 fire("death", houyi)
-assert(count_fx("orbit", true) == 0)
+assert(count_fx("orbit", true) == 0 and count_fx("r_dive", true) == 0)
+assert(active_birds() == 0)
 houyi.alive = true
+local outer_target, final_target = unit(213, 740), unit(214, 500)
+reset(outer_target, final_target)
+houyi.skills = {[uid("A0N3")] = 0}
 fire("cast", houyi, "A0N4", 500)
-advance(3)
+advance(0.10)
+assert(count_fx("r_dive", true) == 1 and outer_target.hits == 0)
+advance(0.14)
+assert(outer_target.hits == 1 and final_target.hits == 0 and count_fx("r_dive", true) == 0)
+advance(1.55)
+assert(count_fx("r_finish", true) == 1 and final_target.hits == 0)
+advance(0.24)
+assert(final_target.hits == 1 and count_fx("r_finish", true) == 0)
 assert(count_fx("orbit", true) == 0 and count_fx("fall") == 8 and count_fx("eclipse") == 1)
+local trails_before = count_fx("r_dive")
+w_bonuses.A0N4 = {projectile_count_add = 3}
 fire("cast", houyi, "A0N4", 500)
+advance(2.05)
+assert(count_fx("r_dive") - trails_before == 11 and count_fx("r_finish") == 2)
+w_bonuses.A0N4 = nil
+houyi.skills = nil
+fire("cast", houyi, "A0N4", 500)
+fire("cast", houyi, "A0N2")
 j.GetSpellTargetUnit = nil
 finish()
-print("PASS: Houyi W, overlapping R, death, revival, 8+1 impacts and exit cleanup")
+print("PASS: Houyi Q slow and W timing, orbit, retargeting, marks, cards, recast and cleanup")
 
 -- 无 JAPI 仍可通过原生聊天选分支，正式局不能开启训练命令。
 JiuDou.runtime.japi = {}
@@ -787,8 +1025,18 @@ for index, code in ipairs({"N", "W", "B", "E"}) do
         end
     end
 end
+local houyi_cooldown = preview.build(houyi, "A0N1").levels[1].cooldown
+houyi.cooldownReduction = 20
+assert(math.abs(preview.build(houyi, "A0N1").levels[1].cooldown - houyi_cooldown * 0.8) < 0.001)
+houyi.cooldownReduction = nil
+bull.cooldownReduction = 50
+assert(preview.build(bull, "A0B4").levels[1].cooldown == 3)
+bull.cooldownReduction = nil
 arthas.sacrifice = true
-assert(preview.build(arthas, "A0E4").rawcode == "R0E4")
+arthas.cooldownReduction = 25
+local sacrifice_preview = preview.build(arthas, "A0E4")
+assert(sacrifice_preview.rawcode == "R0E4" and sacrifice_preview.levels[1].cooldown == 0.75)
+arthas.cooldownReduction = nil
 -- 训练场没有战场时钟。旋转90度后，三段冰箭应沿正Y方向出现，切换/重置清理旧句柄。
 local hit_count, summon_count, arrow_count = hostile.hits, #summons, #arrows
 bull.life = bull.max -- 隔离低血量被动每秒施加的治疗特效。
@@ -883,12 +1131,16 @@ local function specialize(branch)
     end
 end
 specialize(1)
+local fan_preview = JiuDou.gameplay.rogue.skills.houyi.q_aim(houyi, 900, 0, 1)
+assert(#fan_preview == 3 and fan_preview[1].toX == 900 and fan_preview[1].toY == 0)
+assert(fan_preview[2].toY > 0 and fan_preview[3].toY < 0)
 reset(side1)
 fire("cast",houyi,"A0N1",900)
 advance(0.75)
 assert(side1.damage==120 and side1.hits==2,"fan split: "..side1.damage)
 reset(near)
 fire("cast",monkey,"A0W2",140)
+advance(0.8)
 assert(near.hits==2 and near.damage==90,"slam double: "..near.damage)
 reset(near)
 land_attack(near, bull)
@@ -901,12 +1153,15 @@ advance(1.12)
 assert(near.hits==4 and near.damage==pulse*5,"storm: "..near.damage)
 finish()
 specialize(2)
+local return_preview = JiuDou.gameplay.rogue.skills.houyi.q_aim(houyi, 900, 0, 1)
+assert(#return_preview == 1 and return_preview[1].toX == 900)
 reset(line)
 fire("cast",houyi,"A0N1",900)
 advance(1.35)
 assert(line.hits==3 and line.damage==200,"return brand: "..line.damage)
 reset(line)
 fire("cast",monkey,"A0W2",500)
+advance(0.8)
 assert(line.hits==3 and line.damage==120,"pre-awakening assist: "..line.damage)
 reset(near)
 land_attack(near, bull)
@@ -919,3 +1174,43 @@ advance(0.40)
 assert(near.hits==4,"opening volley: "..near.hits)
 finish()
 print("PASS: eight unique talent mechanics, real skill events and cleanup")
+
+begin()
+local function trigger_frostmourne(target)
+    for _ = 1, 5 do land_attack(arthas, target) end
+    assert(handlers[4].stack_view(arthas) == 5)
+    land_attack(arthas, target)
+    assert(handlers[4].stack_view(arthas) == nil)
+end
+local anchor = unit(301, 100, 100)
+local entering = unit(302, 400, 100)
+local leaving = unit(303, 120, 100)
+local radius_card = unit(304, 330, 100)
+local outside = unit(305, 610, 100)
+reset(anchor, entering, leaving, radius_card, outside)
+trigger_frostmourne(anchor)
+local hit_seconds = animation_timing.get("H0E0", "A0E3", "proc").hitSeconds
+advance(hit_seconds / 2)
+assert(anchor.hits == 6 and entering.hits == 0 and leaving.hits == 0)
+anchor.x, entering.x, leaving.x, radius_card.x = 350, 450, 0, 550
+advance(hit_seconds / 2 + 0.01)
+assert(anchor.damage == 86 and entering.damage == 80 and leaving.hits == 0)
+assert(radius_card.hits == 0 and outside.hits == 0)
+
+local rewards = state.get_by_hero(arthas)
+rewards.owned.R_E_E_SPLASH = 1
+assert(JiuDou.gameplay.rogue.attribute.rebuild(rewards))
+reset(anchor, entering, leaving, radius_card, outside)
+trigger_frostmourne(anchor)
+local impact_x, impact_y = anchor.x, anchor.y
+anchor.alive, anchor.x = false, 800
+advance(hit_seconds + 0.01)
+assert(anchor.damage == 6 and entering.damage == 80 and radius_card.damage == 80 and outside.hits == 0)
+local burst
+for index = #visuals, 1, -1 do
+    local visual = visuals[index]
+    if visual.model:find("FrostNovaTarget", 1, true) then burst = visual; break end
+end
+assert(burst and burst.x == impact_x and burst.y == impact_y)
+finish()
+print("PASS: Frostmourne uses impact radius, preserves splash on target death, and applies the radius upgrade")

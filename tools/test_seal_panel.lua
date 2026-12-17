@@ -11,8 +11,7 @@ load("core/85_lifecycle")
 load("gameplay/rogue/talents")
 load("gameplay/meta/heroes")
 local rules=load("gameplay/seal/rules")
-local tick,hero,v,sent,covered
-JiuDou.publish("gameplay.domain.panel",{cover_tracker=function(value) covered=value end})
+local tick,hero,v,sent
 core.timer={every=function(_,fn) tick=fn end}
 JiuDou.publish("gameplay.rogue.state",{get_by_player_id=function(id) assert(id==seat) return hero end})
 JiuDou.publish("gameplay.evolution.main",{pending=function() return false end})
@@ -67,6 +66,20 @@ local function run(size,hasSeal)
         assert(find(text,true),"missing button "..text).click()
         bounds()
     end
+    local function checkGrid(occupied)
+        local total,empty=0,0
+        for _,f in pairs(mock.frames) do
+            if f.click and f:isShow() and f.height==0.035 then
+                total=total+1
+                if f.value:gsub("|c%x%x%x%x%x%x%x%x",""):gsub("|r","")=="" then
+                    empty=empty+1
+                    f.click()
+                end
+            end
+        end
+        assert(total==9 and empty==9-occupied,"warehouse placeholders")
+        bounds()
+    end
     local function phase(name,seconds,kind)
         v.phase,v.seconds,v.kind=name,seconds,kind
         tick()
@@ -82,35 +95,79 @@ local function run(size,hasSeal)
     panel.start()
     local n=count
     local combat=UIKit("jiudou_combat")
-    assert(frame("festival").top+frame("festival").height<frame("open").top)
+    assert(frame("festival").top==frame("open").top)
+    assert(frame("festival").left>frame("open").left+frame("open").width)
+    assert(frame("festival").image=="festival" and frame("open").image=="seal")
     assert(frame("badge"):isShow() and not frame("body"):isShow())
     frame("festival").click()
-    assert(covered)
+    assert(combat:drawer_open())
     assert(find("13 张") and find("免费刷新 +1") and find("本期讨伐") and find("还差 1 次"))
     bounds()
     click("双王加赛")
     assert(not find("投票先打",true))
-    e.points,e.count=5,9
+    e.count=9
     tick()
-    assert(find("图鉴已满，本期已满") and not find("图鉴 +1"))
-    e.points,e.count=3,8
+    assert(find("本期已满") and not find("图鉴 +1"))
+    e.count=8
     tick()
-    assert(find("图鉴 +1，本期讨伐 +1"))
-    for _,tab in ipairs({"战印预告","偏好与定向","战印配装","战印战果","巡界活动"}) do click(tab) end
+    assert(find("本期讨伐 +1"))
+    assert(not find("战印配装",true) and not find("印砂 0   仓库") and not find("未读到个人战印档"))
+    frame("open").click()
+    assert(not find("双王加赛",true) and not find("巡界活动",true))
+    checkGrid(0)
+    assert(find("参战达标可获") and find("主属性  首领直伤"))
+    if not hasSeal then
+        assert(find("未读取档案") and find("—  →  —") and not find("印砂 0"))
+        click("地印   —")
+        assert(find("主属性  生命上限"))
+        click("下局佩戴")
+        click("批量分解")
+        click("强化")
+        click("偏好与定向")
+        assert(find("首件 · —") and not find("0星"))
+        click("战印配装")
+        click("部位")
+        v.s=rules.new()
+        tick()
+        assert(find("印砂 0") and not find("未读取档案"))
+        click("部位")
+        assert(rules.reward(v.s,20,1,1))
+        tick()
+        checkGrid(2)
+        click("部位")
+        checkGrid(1)
+        click("天枢")
+        v.s=nil
+        tick()
+        checkGrid(0)
+        assert(find("未读取档案") and not find("天枢"))
+    else
+        assert(find("印砂 0") and not find("未读取档案"))
+    end
+    for _,tab in ipairs({"战印预告","偏好与定向","战印配装","战印战果"}) do click(tab) end
+    frame("festival").click()
     assert(#sent==0)
     hero.currentOffer=true
     tick()
-    assert(not frame("root"):isShow() and not combat:drawer_open() and not covered)
+    assert(frame("root"):isShow() and combat:drawer_open())
+    assert(frame("festival").image=="festival-on")
+    frame("open").click()
+    assert(frame("open").image=="seal-on" and frame("festival").image=="festival")
+    frame("open").click()
+    assert(not combat:drawer_open())
     hero.currentOffer=nil
     v.eligible,v.sealEligible,v.eventEligible,v.bothOpen=true,hasSeal,true,hasSeal
     phase("prepare",15)
-    assert(find("跳过巡界",true))
+    assert(find("跳过巡界",true) and frame("festival").image=="festival-on")
+    frame("open").click()
+    click("返回双王加赛")
+    assert(frame("festival").image=="festival-on" and find("跳过巡界",true))
     if hasSeal then
         click("通玄")
         assert(sent[1][1]=="prefer")
         local names=0
         for _,f in pairs(mock.frames) do
-            if f.click and f:isShow() and f.value:find("投票先打") then
+            if f.click and f:isShow() and f.value and f.value:find("投票先打") then
                 f.click()
                 names=names+1
                 assert(sent[#sent][1]=="vote" and sent[#sent][2]==(f.left<0.4 and 1 or 2))
@@ -132,8 +189,15 @@ local function run(size,hasSeal)
     assert(sent[#sent][1]=="leave")
     phase("fight",75,"event")
     assert(not combat:drawer_open() and frame("badge"):isShow())
-    e.awarded,e.count,e.unlock,e.bookPending=true,9,e.aura,true
-    e.status,e.reason,e.points="已提交，图鉴待补记","已击败巡界星君",5
+    local countBefore=#sent
+    frame("open").click()
+    tick()
+    assert(find("加赛 · 仅查看") and frame("body"):isShow())
+    frame("festival").click()
+    click("双王加赛")
+    assert(not find("投票先打",true) and not find("跳过巡界",true) and #sent==countBefore)
+    e.awarded,e.count,e.unlock=true,9,e.aura
+    e.status,e.reason="已提交","已击败巡界星君"
     if hasSeal then
         phase("switch",15,"seal")
         click("放弃下一场")
@@ -144,10 +208,12 @@ local function run(size,hasSeal)
         v.s.rev=1
     end
     phase("manage",30)
-    assert(find("图鉴待补记") and find("新获 雷霆星环"))
-    click("巡界活动")
+    assert(frame("open").image=="seal-on" and find("首领直伤占比") and not find("巡界活动",true))
+    frame("festival").click()
+    assert(not find("图鉴待补记") and find("新获 雷霆星环"))
     assert(find("下局展示"))
     if hasSeal then
+        frame("open").click()
         click("战印战果")
         click("天枢")
         assert(find("查看全部"))
@@ -165,7 +231,7 @@ local function run(size,hasSeal)
         for i=2,19 do assert(rules.reward(v.s,20,i,1)) end
         v.s.rev=3
         tick()
-        bounds()
+        checkGrid(9)
         v.s.bag[38].id=1073741822
         v.s.bag[38].lock=true
         v.s.presets[2][rules.part(v.s.bag[38].t)]=v.s.bag[38].id

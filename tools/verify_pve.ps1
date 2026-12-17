@@ -18,8 +18,8 @@ try {
         }
         Write-Output "PASS $Map"
     }
-    foreach ($name in 'domains','adventure','talent_relic','warnings','boss','campaign','breakthrough','drop','evolution','match','economy','experience','pve',
-            'archive','archive_backend','account_archive','achievements','seal','event','bonus_boss','meta_campaign','seal_panel','contribution','result_panel','permanent_stats','meta_panel','forest_hud','hud_layout','ui_focus','kk','kk_layout','stage_balance','hero_balance','equipment_balance','balance') {
+    foreach ($name in 'domains','adventure','talent_relic','warnings','boss','campaign','breakthrough','drop','evolution','match','economy','experience','pve','raid',
+            'archive','archive_backend','account_archive','item_mastery','achievements','seal','event','bonus_boss','meta_campaign','seal_panel','gm','contribution','result_panel','permanent_stats','meta_panel','forest_hud','hud_layout','ui_focus','kk','kk_layout','stage_balance','hero_balance','equipment_balance','balance') {
         $file = "tools/test_$name.lua"
         $log = Join-Path $logs.FullName "test_$name.log"
         & $lua $file *> $log

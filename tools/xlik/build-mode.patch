@@ -1,0 +1,12 @@
+diff --git a/exe/lib/run.go b/exe/lib/run.go
+--- a/exe/lib/run.go
++++ b/exe/lib/run.go
+@@ -63,6 +63,8 @@ func (app *App) Run() {
+ 		modeLni = "obj"
+ 	} else if mode == "-b" {
+ 		app.BuildModeName = "_build"
++		// Keep objects created by Lua, which the SLK optimizer cannot discover.
++		modeLni = "obj"
+ 	} else if mode == "-d" {
+ 		app.BuildModeName = "_dist"
+ 	} else if mode == "-r" {

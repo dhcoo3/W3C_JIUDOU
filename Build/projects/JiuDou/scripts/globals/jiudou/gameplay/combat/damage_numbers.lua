@@ -1,6 +1,4 @@
---- PVE 伤害飘字业务模块。
---- 监听玩家英雄造成的最终伤害，并通过固定 texttag 对象池显示向上飘动的数字。
---- 普攻及普攻加成沿用原有黄橙色；技能、触发、召唤物和装备自动技能伤害使用蓝色。
+--- PVE 战斗与奖励飘字。KK 客户端使用 B 版贴图，旧客户端使用原生文字。
 local jass = J.Common
 local damage_service = JiuDou.module("gameplay.combat.damage")
 local events = JiuDou.core and JiuDou.core.events
@@ -11,34 +9,57 @@ local module = {}
 
 local POOL_CAPACITY = 64
 local UPDATE_INTERVAL_SECONDS = 0.05
-local DISPLAY_DURATION_SECONDS = 0.90
-local FADE_START_SECONDS = 0.55
 local TEXT_HEIGHT = 0.021
 local TEXT_HEIGHT_OFFSET = 130.0
 local TEXT_VELOCITY_Y = 0.0355
-local COLOR_RED = 255
-local COLOR_GREEN = 220
-local COLOR_BLUE = 60
-local SKILL_COLOR_RED = 80
-local SKILL_COLOR_GREEN = 170
-local SKILL_COLOR_BLUE = 255
-local HEAL_COLOR_RED = 80
-local HEAL_COLOR_GREEN = 255
-local HEAL_COLOR_BLUE = 100
-local COLOR_ALPHA = 255
-local GOLD_COLOR_RED = 255
-local GOLD_COLOR_GREEN = 215
-local GOLD_COLOR_BLUE = 0
+local RESOURCE_WINDOW = 0.50
+local CRIT_POP_DURATION = 0.15
+local NORMAL = {size=TEXT_HEIGHT, duration=0.65, fade=0.33, speed=TEXT_VELOCITY_Y}
+local CRITICAL = {size=TEXT_HEIGHT*1.4, duration=0.90, fade=0.52, speed=0.085}
+local RECOVERY = {size=TEXT_HEIGHT, duration=0.90, fade=0.55, speed=TEXT_VELOCITY_Y}
+local RESOURCE = {size=0.018, duration=0.80, fade=0.48, speed=0.028}
+local BASIC_COLOR, BASIC_CRIT_COLOR = {255,228,152}, {255,151,45}
+local SKILL_COLOR, SKILL_CRIT_COLOR = {103,181,255}, {168,241,255}
+local HEAL_COLOR, WHITE = {80,255,100}, {255,255,255}
 local HORIZONTAL_OFFSETS = {-36.0, 36.0, 0.0, -24.0, 24.0, -12.0, 12.0}
+-- 一格代表对应单位的 0.1。上限用实际数值比较，超过 9999 个单位就进位。
+local COMPACT_UNITS = {
+    {suffix = "K", step = 100, limit = 9999000},
+    {suffix = "M", step = 100000, limit = 9999000000},
+    {suffix = "B", step = 100000000, limit = 9999000000000},
+    {suffix = "T", step = 100000000000, limit = 9999000000000000},
+    {suffix = "Qa", step = 100000000000000, limit = 9999e15},
+    {suffix = "Qi", step = 100000000000000000, limit = 9999e18},
+}
+
+local function format_amount(amount)
+    if amount <= 9999 then return tostring(math.floor(amount + 0.5)) end
+    for _, unit in ipairs(COMPACT_UNITS) do
+        if amount <= unit.limit then
+            local tenths = amount // unit.step
+            if amount % unit.step >= unit.step // 2 then tenths = tenths + 1 end
+            return string.format("%d.%d%s", tenths // 10, tenths % 10, unit.suffix)
+        end
+    end
+    return string.format("%.1e", amount)
+end
+
+local function native_reward_text(parts)
+    local text = {}
+    if parts.gold then text[#text + 1] = "|cffffd75c金币 " .. parts.gold .. "|r" end
+    if parts.lumber then text[#text + 1] = "|cff74dbc3木材 " .. parts.lumber .. "|r" end
+    if parts.kills then text[#text + 1] = "|cffd2afff杀敌 " .. parts.kills .. "|r" end
+    return table.concat(text, "  ")
+end
 
 ---@class DamageNumberEntry
 ---@field tag texttag 原生文本标签
 ---@field fadeAt number 本次开始淡出的时间
 ---@field expiresAt number 本次显示的结束时间
 ---@field active boolean 当前是否正在显示
----@field red integer 当前文字红色通道
----@field green integer 当前文字绿色通道
----@field blue integer 当前文字蓝色通道
+---@field color integer[] 文字颜色
+---@field startAt number 开始时间
+---@field popText string|nil 暴击弹跳阶段的文本
 
 local started = false
 local warned_unavailable = false
@@ -46,7 +67,8 @@ local elapsed_seconds = 0.0
 local next_pool_index = 1
 local display_sequence = 0
 local update_timer = nil
-local hero_sources = {}
+local combat_capacity = POOL_CAPACITY
+local rewards, reward_order = {}, {}
 local tracked_heroes = {}
 local last_hero_life = {}
 local pending_heal_fraction = {}
@@ -54,14 +76,16 @@ local tracked_recovery_targets = {}
 local last_recovery_life = {}
 local pending_recovery_fraction = {}
 local first_damage_logged = false
-local damage_event_token = nil
-local pending_basic_damage = {}
+local event_tokens = {}
 ---@type DamageNumberEntry[]
 local pool = {}
 local runtime_scope = nil
+local renderer = nil
 
 local function has_required_api()
     return type(jass.CreateTextTag) == "function"
+        and type(jass.DestroyTextTag) == "function"
+        and type(jass.GetLocalPlayer) == "function"
         and type(jass.SetTextTagText) == "function"
         and type(jass.SetTextTagPos) == "function"
         and type(jass.SetTextTagColor) == "function"
@@ -79,14 +103,19 @@ local function has_required_api()
         and type(jass.TimerStart) == "function"
 end
 
-local function hide_entry(entry)
+local function hide_entry(index, entry)
     if not entry.active then
         return
     end
 
-    jass.SetTextTagVisibility(entry.tag, false)
-    jass.SetTextTagSuspended(entry.tag, true)
-    entry.active = false
+    if entry.styled then
+        renderer.hide(index)
+        entry.styled = false
+    else
+        jass.SetTextTagVisibility(entry.tag, false)
+        jass.SetTextTagSuspended(entry.tag, true)
+    end
+    entry.active, entry.native = false, false
 end
 
 local function create_pool()
@@ -104,9 +133,7 @@ local function create_pool()
             fadeAt = 0.0,
             expiresAt = 0.0,
             active = false,
-            red = COLOR_RED,
-            green = COLOR_GREEN,
-            blue = COLOR_BLUE,
+            color = WHITE,
         }
     end
     return true
@@ -120,81 +147,91 @@ local function is_enemy_target(source, target)
     return jass.IsUnitEnemy(target, jass.GetOwningPlayer(source))
 end
 
-local function show_text(text, x, y, red, green, blue, height_offset)
-    local entry = pool[next_pool_index]
-    next_pool_index = next_pool_index % POOL_CAPACITY + 1
-    display_sequence = display_sequence + 1
-
-    local offset_index = (display_sequence - 1) % #HORIZONTAL_OFFSETS + 1
-    local offset_x = HORIZONTAL_OFFSETS[offset_index]
-
-    jass.SetTextTagText(entry.tag, text, TEXT_HEIGHT)
-    jass.SetTextTagPos(entry.tag, x + offset_x, y, height_offset)
-    jass.SetTextTagColor(entry.tag, red, green, blue, COLOR_ALPHA)
-    jass.SetTextTagVelocity(entry.tag, 0.0, TEXT_VELOCITY_Y)
-    jass.SetTextTagAge(entry.tag, 0.0)
-    jass.SetTextTagSuspended(entry.tag, false)
-    jass.SetTextTagVisibility(entry.tag, true)
-    entry.red = red
-    entry.green = green
-    entry.blue = blue
-    entry.fadeAt = elapsed_seconds + FADE_START_SECONDS
-    entry.expiresAt = elapsed_seconds + DISPLAY_DURATION_SECONDS
+local function show_text(value, x, y, color, height, style, kind, reward)
+    local index
+    local visible = true
+    if reward then
+        -- 两个资源位置交替显示，密集伤害也不会挤掉刚到账的收益。
+        index = reward.slot + reward.next
+        reward.next = 1 - reward.next
+        visible = jass.GetLocalPlayer() == reward.player
+    else
+        index = next_pool_index
+        next_pool_index = next_pool_index % combat_capacity + 1
+        display_sequence = display_sequence % #HORIZONTAL_OFFSETS + 1
+        x = x + HORIZONTAL_OFFSETS[display_sequence]
+    end
+    local entry = pool[index]
+    if entry.styled then renderer.hide(index) end
+    entry.styled = visible and renderer and renderer.show(index, x, y, height, value, kind)
+    if entry.styled then
+        if entry.native then
+            jass.SetTextTagVisibility(entry.tag, false)
+            jass.SetTextTagSuspended(entry.tag, true)
+        end
+    else
+        local text = reward and native_reward_text(value) or value
+        jass.SetTextTagText(entry.tag, text, style.size)
+        jass.SetTextTagPos(entry.tag, x, y, height)
+        jass.SetTextTagColor(entry.tag, color[1], color[2], color[3], 255)
+        jass.SetTextTagVelocity(entry.tag, 0, style.speed)
+        jass.SetTextTagAge(entry.tag, 0)
+        jass.SetTextTagSuspended(entry.tag, false)
+        jass.SetTextTagVisibility(entry.tag, visible)
+    end
+    entry.native = not entry.styled
+    entry.color = color
+    entry.style = style
+    entry.popText = not entry.styled and style == CRITICAL and value or nil
+    entry.startAt = elapsed_seconds
+    entry.fadeAt = elapsed_seconds + style.fade
+    entry.expiresAt = elapsed_seconds + style.duration
     entry.active = true
 end
 
-local function show_damage(target, damage, is_basic_attack)
-    local red, green, blue = COLOR_RED, COLOR_GREEN, COLOR_BLUE
-    if not is_basic_attack then
-        red, green, blue = SKILL_COLOR_RED, SKILL_COLOR_GREEN, SKILL_COLOR_BLUE
+local function on_hit(hit)
+    if not is_enemy_target(hit.owner, hit.target) then return end
+    local critical = hit.isCritical
+    local kind = hit.isBasicAttack and "basic" or "skill"
+    local color = hit.isBasicAttack and BASIC_COLOR or SKILL_COLOR
+    if critical then
+        kind = kind .. "_critical"
+        color = hit.isBasicAttack and BASIC_CRIT_COLOR or SKILL_CRIT_COLOR
     end
-    show_text(
-        tostring(math.floor(damage + 0.5)),
-        jass.GetUnitX(target),
-        jass.GetUnitY(target),
-        red,
-        green,
-        blue,
-        TEXT_HEIGHT_OFFSET
-    )
-end
-
-local function damage_key(source, target)
-    if source == nil or target == nil or type(jass.GetHandleId) ~= "function" then
-        return nil
-    end
-    return tostring(jass.GetHandleId(source)) .. ":" .. tostring(jass.GetHandleId(target))
-end
-
-local function note_damage_logged()
+    local text = format_amount(hit.amount)
+    show_text(text, jass.GetUnitX(hit.target), jass.GetUnitY(hit.target), color,
+        TEXT_HEIGHT_OFFSET, critical and CRITICAL or NORMAL, kind)
     if not first_damage_logged then
         first_damage_logged = true
         print("伤害飘字已捕获首个英雄伤害事件")
     end
 end
 
-local function flush_pending_basic_damage()
-    for key, pending in pairs(pending_basic_damage) do
-        if elapsed_seconds >= pending.flushAt then
-            show_damage(pending.target, pending.amount, true)
-            pending_basic_damage[key] = nil
-            note_damage_logged()
+local function add_reward(player_id, gold, lumber, kills)
+    local r = rewards[player_id]
+    if not r or (gold <= 0 and lumber <= 0 and kills <= 0) then return end
+    r.gold, r.lumber, r.kills = r.gold + gold, r.lumber + lumber, r.kills + kills
+    r.due = r.due or (elapsed_seconds + RESOURCE_WINDOW)
+end
+
+local function flush_rewards()
+    for _,r in ipairs(reward_order) do
+        if r.due and elapsed_seconds + 0.000001 >= r.due then
+            local parts = {
+                gold = r.gold > 0 and "+" .. format_amount(r.gold) or nil,
+                lumber = r.lumber > 0 and "+" .. format_amount(r.lumber) or nil,
+                kills = r.kills > 0 and "+" .. format_amount(r.kills) or nil,
+            }
+            show_text(parts, jass.GetUnitX(r.hero), jass.GetUnitY(r.hero),
+                WHITE, TEXT_HEIGHT_OFFSET + 55, RESOURCE, nil, r)
+            r.gold, r.lumber, r.kills, r.due = 0, 0, 0, nil
         end
     end
 end
 
 local function show_healing(hero, amount)
-    amount = math.floor(tonumber(amount) or 0)
-    if hero == nil or amount <= 0 then return end
-    show_text(
-        "+" .. tostring(amount),
-        jass.GetUnitX(hero),
-        jass.GetUnitY(hero),
-        HEAL_COLOR_RED,
-        HEAL_COLOR_GREEN,
-        HEAL_COLOR_BLUE,
-        TEXT_HEIGHT_OFFSET
-    )
+    show_text(format_amount(amount), jass.GetUnitX(hero), jass.GetUnitY(hero),
+        HEAL_COLOR, TEXT_HEIGHT_OFFSET, RECOVERY, "heal")
 end
 
 --- 轮询英雄当前生命值，统一捕获药水、吸血、持续恢复以及其他原生/脚本恢复。
@@ -251,74 +288,47 @@ end
 
 local function update_pool()
     elapsed_seconds = elapsed_seconds + UPDATE_INTERVAL_SECONDS
-    flush_pending_basic_damage()
+    flush_rewards()
     sample_hero_recovery()
     sample_recovery_targets()
-    for _, entry in ipairs(pool) do
+    for index, entry in ipairs(pool) do
         if entry.active then
+            if not entry.styled and entry.popText then
+                local progress = math.min(1, (elapsed_seconds - entry.startAt) / CRIT_POP_DURATION)
+                jass.SetTextTagText(entry.tag, entry.popText, TEXT_HEIGHT * (1.4 - 0.25 * progress))
+                jass.SetTextTagVelocity(entry.tag, 0, CRITICAL.speed + (TEXT_VELOCITY_Y - CRITICAL.speed) * progress)
+                if progress == 1 then entry.popText = nil end
+            end
             if elapsed_seconds >= entry.expiresAt then
-                hide_entry(entry)
-            elseif elapsed_seconds >= entry.fadeAt then
-                local fade_progress = (elapsed_seconds - entry.fadeAt) / (entry.expiresAt - entry.fadeAt)
-                local alpha = math.max(0, math.floor(COLOR_ALPHA * (1.0 - fade_progress)))
-                jass.SetTextTagColor(entry.tag, entry.red, entry.green, entry.blue, alpha)
-            end
-        end
-    end
-end
-
-local function on_damage_report(report)
-    if type(report) ~= "table" then return end
-    local source = report.source
-    if source == nil then
-        return
-    end
-
-    local source_id = jass.GetHandleId(source)
-    if not hero_sources[source_id] then
-        return
-    end
-
-    local target = report.target
-    local damage = tonumber(report.amount) or 0
-    if target == nil or damage == nil or damage <= 0.0 or not is_enemy_target(source, target) then
-        return
-    end
-
-    if report.isBasicAttack == true then
-        local key = damage_key(source, target)
-        if key ~= nil and report.kind == "native" then
-            local pending = pending_basic_damage[key]
-            if pending == nil then
-                pending_basic_damage[key] = {
-                    source = source,
-                    target = target,
-                    amount = damage,
-                    flushAt = elapsed_seconds + UPDATE_INTERVAL_SECONDS,
-                }
+                hide_entry(index, entry)
             else
-                pending.amount = pending.amount + damage
-            end
-            return
-        elseif key ~= nil and report.kind == "basic_attack_bonus" then
-            local pending = pending_basic_damage[key]
-            if pending ~= nil then
-                pending.amount = pending.amount + damage
-                return
+                local alpha
+                if elapsed_seconds >= entry.fadeAt then
+                    local progress = (elapsed_seconds - entry.fadeAt) / (entry.expiresAt - entry.fadeAt)
+                    alpha = math.max(0, math.floor(255 * (1.0 - progress)))
+                end
+                if entry.styled then
+                    local age = elapsed_seconds - entry.startAt
+                    local rise = age * entry.style.speed
+                    if entry.style == CRITICAL then
+                        local pop = math.min(age / CRIT_POP_DURATION, 1)
+                        rise = age * TEXT_VELOCITY_Y + 0.013 * pop * (2 - pop)
+                    end
+                    renderer.update(index, rise, alpha)
+                elseif alpha then
+                    jass.SetTextTagColor(entry.tag, entry.color[1], entry.color[2], entry.color[3], alpha)
+                end
             end
         end
     end
-
-    show_damage(target, damage, report.isBasicAttack == true)
-    note_damage_logged()
 end
 
 --- 为新生成的敌方单位注册受伤事件。
 --- Warcraft III 1.27 仅支持指定单位的 EVENT_UNIT_DAMAGED，不能注册全局玩家受伤事件。
 ---@param target unit 敌方单位句柄
 ---@return boolean registered 是否成功注册或已注册
-function module.register_target(target, is_boss)
-    return damage_service.register_target(target, is_boss)
+function module.register_target(target, is_boss, armor)
+    return damage_service.register_target(target, is_boss, armor)
 end
 
 --- Register a unit for recovery floating text. Initial life is recorded to avoid spawn noise.
@@ -350,41 +360,12 @@ function module.unregister_recovery_target(target)
     return true
 end
 
---- 在指定世界坐标显示金币获得飘字。
---- 坐标由金币结算房主同步，确保多人客户端显示在同一只怪物位置。
----@param x number 世界坐标 X
----@param y number 世界坐标 Y
----@param amount integer 获得金币数量
----@return boolean shown 是否成功显示
-function module.show_gold(x, y, amount)
-    if not started or type(x) ~= "number" or type(y) ~= "number" then
-        return false
-    end
-    amount = math.floor(tonumber(amount) or 0)
-    if amount <= 0 or pool[next_pool_index] == nil then
-        return false
-    end
-    show_text(
-        "+" .. tostring(amount),
-        x,
-        y,
-        GOLD_COLOR_RED,
-        GOLD_COLOR_GREEN,
-        GOLD_COLOR_BLUE,
-        TEXT_HEIGHT_OFFSET + 25.0
-    )
-    return true
-end
-
---- 启动 PVE 伤害飘字系统。
---- 所有客户端以相同顺序创建并复用 texttag，不使用本地玩家分支。
----@param hero_results HeroSelectionResult[] 英雄创建结果
----@return boolean started_now 本次是否成功启动
+--- 全客户端同步分配标签，只对获得收益的玩家显示资源飘字。
 function module.start(hero_results)
     if started then
         return false
     end
-    if not has_required_api() then
+    if not has_required_api() or not events then
         if not warned_unavailable then
             warned_unavailable = true
             print("伤害飘字未启动：当前运行时缺少 texttag 或单位受伤事件接口")
@@ -396,7 +377,12 @@ function module.start(hero_results)
     for _, result in ipairs(hero_results or {}) do
         if result.unit ~= nil then
             local hero_id = jass.GetHandleId(result.unit)
-            hero_sources[hero_id] = true
+            local player = jass.GetOwningPlayer(result.unit)
+            local id = result.playerId or jass.GetPlayerId(player)
+            local reward = {hero=result.unit, player=player, slot=POOL_CAPACITY - 2 * #reward_order - 1,
+                next=0, gold=0, lumber=0, kills=0}
+            rewards[id] = reward
+            reward_order[#reward_order+1] = reward
             tracked_heroes[hero_id] = result.unit
             if type(jass.GetUnitState) == "function" and jass.UNIT_STATE_LIFE ~= nil then
                 last_hero_life[hero_id] = math.max(0.0,
@@ -405,32 +391,41 @@ function module.start(hero_results)
             hero_count = hero_count + 1
         end
     end
+    combat_capacity = POOL_CAPACITY - 2 * hero_count
     if hero_count == 0 then
         return false
     end
     runtime_scope = lifecycle and lifecycle.acquire("combat.damage_numbers", function()
-        if damage_event_token ~= nil and events ~= nil and type(events.off) == "function" then
-            events.off(damage_event_token)
-        end
-        damage_event_token = nil
-        started, update_timer = false, nil
+        for _,token in ipairs(event_tokens) do events.off(token) end
+        if renderer then renderer.destroy() end
+        for _,entry in ipairs(pool) do jass.DestroyTextTag(entry.tag) end
+        event_tokens = {}
+        started, update_timer, renderer = false, nil, nil
         elapsed_seconds, next_pool_index, display_sequence = 0.0, 1, 0
-        hero_sources, tracked_heroes, last_hero_life, pool = {}, {}, {}, {}
+        tracked_heroes, last_hero_life, pool = {}, {}, {}
         tracked_recovery_targets, last_recovery_life, pending_recovery_fraction = {}, {}, {}
-        pending_basic_damage = {}
+        rewards, reward_order = {}, {}
     end) or nil
     if not create_pool() or not damage_service.start(hero_results) then
+        module.stop()
         print("伤害飘字未启动：对象池或受伤事件创建失败")
         return false
     end
-    if events ~= nil and type(events.on) == "function" then
-        damage_event_token = events.on("combat.damage", on_damage_report, 0)
-    else
-        damage_service.subscribe(on_damage_report)
-    end
+    local custom = JiuDou.platform and JiuDou.platform.combat_text
+    renderer = custom and custom.create()
+    event_tokens = {
+        events.on("combat.hit_resolved", on_hit),
+        events.on("pve.gold", function(info)
+            if info.delta > 0 then add_reward(info.playerId, info.delta, 0, 0) end
+        end),
+        events.on("economy.kills_changed", function(info)
+            add_reward(info.playerId, 0, info.lumberDelta or 0, info.killDelta or 0)
+        end),
+    }
 
     update_timer = timer_service and timer_service.every(UPDATE_INTERVAL_SECONDS, update_pool, runtime_scope) or nil
     if update_timer == nil then
+        module.stop()
         print("伤害飘字未启动：对象池计时器创建失败")
         return false
     end

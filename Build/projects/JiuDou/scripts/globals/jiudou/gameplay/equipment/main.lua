@@ -196,6 +196,7 @@ function module.add_instance_to_hero(hero, equipment_data, x, y)
         added = jass.UnitAddItem(hero, item_handle) == true
     end
     if added then
+        instance.record_acquired(hero, equipment)
         module.handle_pickup(hero, item_handle)
     end
     return true, added, equipment

@@ -122,12 +122,15 @@ assert(status.attack.actual == stats.get_snapshot(hero).attack and math.floor(st
 assert(stats.clear_source(hero, "test") and not stats.is_projection_limited(hero, "armor"))
 print("PASS: signed attack, armor, attack speed and projection diagnostics")
 
+local roster = gameplay("selectHero/data/hero_pool")
 local config, pool = gameplay("rogue/config"), gameplay("rogue/pool")
 local ok, errors = config.validate()
 assert(ok, table.concat(errors, "; "))
 local attribute = gameplay("rogue/attribute")
 local state = {hero = hero, owned = {}, playerId = 0}
-for _, code in ipairs({"H0W0", "H0E0", "H0N0", "H0B0"}) do
+assert(#roster.get_all() == 8)
+for _, definition in ipairs(roster.get_all()) do
+    local code = definition.rawcode
     state.heroRawcode = code
     local seen = {}
     for seed = 1, 128 do
@@ -165,4 +168,4 @@ end
 hero.level = 1
 assert(attribute.refresh(state))
 assert(stats.get_source(hero, "rogue").strength == 0)
-print("PASS: four pools, 512 rolls, eight common cards, growth and single skill bonus application")
+print("PASS: eight pools, 1024 rolls, eight common cards, growth and single skill bonus application")

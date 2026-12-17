@@ -3,7 +3,6 @@ local jass = J.Common
 local core = JiuDou.core
 local sync = JiuDou.module("platform.sync")
 local monsters = JiuDou.module("gameplay.monster.config")
-local projector = JiuDou.module("gameplay.hero.attribute.native_projector")
 local blessings = JiuDou.module("gameplay.domain.blessings")
 local panel = JiuDou.module("gameplay.domain.panel")
 local adventure = JiuDou.module("gameplay.adventure.main")
@@ -101,9 +100,6 @@ local function equip(player, region, index)
     local info = blessings.info[region.key]
     local action = old and "已换入" or (index == 1 and "首个祝福" or "第二祝福")
     local message = action .. " · |cffffd375" .. info.name .. "生效|r  " .. info.description
-    if not old and session.difficulty.variantIndex == 1 then
-        message = message .. "|n" .. region.id .. "区已平定，远处普通怪不再主动赶来。"
-    end
     tell(player, message, 7)
 end
 
@@ -138,7 +134,7 @@ local function capture(region)
     end
 end
 
---- 供普通难度的远距离索敌判断使用，未开始或已结算时不保留上局占领。
+--- 查询本局的区域占领状态。
 ---@param id integer
 ---@return boolean
 function module.is_captured(id)
@@ -182,7 +178,7 @@ local function summon(region, challenge)
         template = monsters.BOSS_POINTS[region.id].bossRawcode
     end
     local rawcode = monsters.get_variant_rawcode(template, session.difficulty)
-    local guardian = jass.CreateUnit(jass.Player(12), projector.rawcode_to_integer(rawcode), region.x, region.y, 270)
+    local guardian = monsters.create_variant_unit(jass.Player(12), rawcode, region.x, region.y, 270)
     if guardian == nil then
         print("九域守护者创建失败，区域=" .. tostring(region.id))
         return false
@@ -191,7 +187,7 @@ local function summon(region, challenge)
     region.challenge = challenge
     region.mark = jass.AddSpecialEffectTarget("Abilities\\Spells\\Other\\TalkToMe\\TalkToMe.mdl", guardian, "overhead")
     jass.SetUnitScale(guardian, 1.5, 1.5, 1.5)
-    JiuDou.gameplay.combat.damage.register_target(guardian)
+    JiuDou.gameplay.combat.damage.register_target(guardian, nil, JiuDou.config.units[rawcode].def)
     for _, player in ipairs(session.players) do
         jass.UnitShareVision(guardian, jass.Player(player.id), true)
         local target = challenge and "混沌挑战" or "守护者"
@@ -416,6 +412,11 @@ end
 function module.has_blessing(player_id, key)
     local player = session and session.byId[player_id]
     return player ~= nil and player.active[key] == true
+end
+
+function module.combat_remaining(player_id)
+    local player = session and session.byId[player_id]
+    return player and math.max(0, player.combatUntil - session.seconds) or 0
 end
 
 ---@param player_id integer

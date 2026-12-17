@@ -95,7 +95,7 @@ local function open_event(game, kind)
     game.quest = quest
     if spec then
         quest.target = math.floor(game.now / 180) + 1
-        field.notice("限时 30 秒 · " .. spec[1] .. "　点左侧奇遇查看")
+        field.notice("限时 30 秒 · " .. spec[1] .. "　点顶部奇遇查看")
         return
     elseif kind == 2 then
         quest.marker = jass.AddSpecialEffect("Abilities\\Spells\\Human\\MassTeleport\\MassTeleportTarget.mdl", x, y)

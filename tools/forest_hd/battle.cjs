@@ -90,19 +90,16 @@ async function write(name,w,h,vw,vh,body){
   await encode(dir+name,sharp(Buffer.from(svg)))
 }
 // The 12 socket centres use the same 0.207-wide strip as the Lua view.
-function statusStrip(){
-  let s=rect(0,0,1024,64,0,'#041113')+path('M30 1H994','none','#31504a',1.5)
-  s+=path('M12 11H121L136 32 121 53H12Z',paint('stone'),'#947b4c',2)
-  s+=group('translate(140 32) scale(.52)',jewel(0,0,1))
-  for(let i=0;i<12;i++){
-    const x=1024*(.337+.01465*i-.3005)/.207
-    s+=group('translate('+x+' 32)',rect(-31,-25,62,50,6,'#041210','#474b38',1.5)+
-      path('M-12 0L0 -9 12 0 0 9Z','#102b26','#25423a',1.8))
+async function statusFrames(){
+  for(const [name,edge,light] of [['ready','#16efb9','#ceffdb'],['harm','#ab2922','#ff8772']]){
+    await write('status-'+name,128,128,128,128,
+      rect(4,4,120,120,9,'none','#061713',8)+rect(7,7,114,114,6,'none',edge,8)+
+      path('M9 32V9H32 M96 119H119V96 M9 96V119H32 M96 9H119V32','none',light,4))
   }
-  return s+group('translate(1016 57) rotate(-90) scale(.44)',sprig())
+  await write('status-shade',64,64,64,64,rect(0,0,64,64,0,'#00090c'))
 }
 async function statusArt(){
-  await write('status-strip',1024,64,1024,64,statusStrip())
+  await statusFrames()
   await write('status-rim',128,128,128,128,
     rect(4,4,120,120,9,'none','#061713',8)+rect(7,7,114,114,6,'none',paint('bronze'),7)+
     path('M9 32V9H32 M96 119H119V96','none',paint('light'),4))
@@ -123,9 +120,8 @@ async function statCard(){
 }
 
 async function build(){
-  if(process.argv.includes('--stats-only')) {
-    await write('status-strip',1024,64,1024,64,statusStrip())
-  } else {
+  if(process.argv.includes('--frames-only')) return statusFrames()
+  if(!process.argv.includes('--stats-only')) {
     await statusArt()
     if(process.argv.includes('--status-only')) return
   }

@@ -1,0 +1,23 @@
+-- 按地面单位制作，技能可命中，也不会占用建筑寻路网格。
+slk_unit({
+    _id_force = "uTrC",
+    _parent = "nitb",
+    Name = "装备宝箱",
+    Ubertip = "击破后获得一件随机装备。",
+    file = "war3mapModel\\jd_equipment_chest.mdx",
+    modelScale = 0.85,
+    isbldg = 0,
+    pathTex = "",
+    buildingShadow = "",
+    type = "",
+    targType = "ground",
+    defType = "medium",
+    spd = 0,
+    canFlee = 0,
+    collision = 24,
+    HP = 500,
+    death = 1.5,
+    goldRep = 0,
+    points = 0,
+    dropItems = 0,
+})

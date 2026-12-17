@@ -13,7 +13,13 @@ local jass = {
     Player = identity, GetPlayerId = identity, GetHandleId = function(u) return u.id end,
     GetLocalPlayer = function() return 0 end, GetOwningPlayer = function(u) return u.owner end,
     GetDyingUnit = function() return victim end, GetKillingUnit = function() return killer end,
-    SetHeroLevel = function(hero, level) hero.level = level end,
+    GetHeroLevel = function(hero) return hero.level end,
+    GetHeroSkillPoints = function(hero) return hero.skillPoints end,
+    SetHeroLevel = function(hero, level)
+        assert(level == hero.level + 1)
+        hero.level = level
+        if level <= (hero.nativePointLimit or math.huge) then hero.skillPoints = hero.skillPoints + 1 end
+    end,
     SetPlayerHandicapXP = noop, SetHeroXP = noop,
 }
 J = {Common = jass}
@@ -135,6 +141,7 @@ local a, b = {id = 10, owner = 0}, {id = 11, owner = 1}
 local function total(hero) return xp.get_snapshot(hero).totalExp end
 local function start(mode, level, training)
     core.lifecycle.begin("test")
+    a.level, a.skillPoints, b.level, b.skillPoints = 1, 1, 1, 1
     local selection = {category = training and "TRAINING" or "PVE", modeId = mode, level = level}
     assert(xp.start(selection, {{playerId = 0, unit = a}, {playerId = 1, unit = b}}))
     assert(total(a) == 0 and total(b) == 0)
@@ -209,6 +216,30 @@ start(1, 1)
 assert(xp.grant(0, 800))
 kill("normal", "N1M1", a)
 assert(total(a) == 803, "下一局不能沿用上局时钟")
+
+-- 一次跨多级时，原生发的点不能重复发，原生停发后仍应每级获得一点。
+local until_14 = 0
+for level=1,13 do until_14 = until_14 + levels[tostring(level)].requiredExp end
+for _, mode in ipairs({"PVE", "TRAINING"}) do
+    start(1, 1, mode == "TRAINING")
+    a.nativePointLimit = 14
+    assert(xp.grant(0, until_14) and a.level == 14 and a.skillPoints == 14)
+    assert(xp.get_extra_skill_points(a) == 0)
+    a.skillPoints = 0
+    assert(xp.grant(0, levels["14"].requiredExp) and a.level == 15 and a.skillPoints == 0)
+    assert(xp.get_extra_skill_points(a) == 1)
+    assert(xp.grant(0, cap - total(a)) and a.level == 25 and xp.get_extra_skill_points(a) == 11)
+    xp_trigger.action()
+    assert(xp.get_extra_skill_points(a) == 11 and xp.get_extra_skill_points(b) == 0 and b.skillPoints == 1,
+        "经验回执重放不能重复发点或影响队友")
+    assert(xp.modify_extra_skill_points(a, -1) and xp.get_extra_skill_points(a) == 10)
+    assert(xp.modify_extra_skill_points(a, 1) and xp.get_extra_skill_points(a) == 11)
+    assert(not xp.modify_extra_skill_points(b, -1))
+    assert(xp.grant(0, 8000) and a.level == 50 and total(a) == 20840)
+    assert(xp.get_extra_skill_points(a) == 36 and not xp.grant(0, 1))
+    xp_trigger.action()
+    assert(xp.get_extra_skill_points(a) == 36)
+end
 assert(core.lifecycle.finish())
 for _, name in ipairs({"combat.damage", "pve.tick"}) do
     local _, count = core.events.emit(name, {})

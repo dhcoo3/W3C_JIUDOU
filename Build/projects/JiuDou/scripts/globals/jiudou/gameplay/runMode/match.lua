@@ -142,6 +142,7 @@ local function snapshot()
         local result = participant.result
         local id = result.playerId
         local build, occupied, catalog = capture_build(id)
+        local items = JiuDou.gameplay.meta and JiuDou.gameplay.meta.items
         rows[id] = {
             name = result.hero.name,
             level = jass.GetHeroLevel(result.unit),
@@ -149,6 +150,8 @@ local function snapshot()
             left = participant.left,
             occupied = occupied,
             catalog = catalog,
+            equipmentSeen = items and items.snapshot(id,"equipment") or {},
+            relicSeen = items and items.snapshot(id,"relic") or {},
             build = build,
         }
         local stats = JiuDou.gameplay.runMode.contribution
@@ -220,13 +223,20 @@ local function display_result(data)
             if row then
                 -- 复用胜利标题，满构筑在 4:3 下仍保留退出按钮空间。
                 if row.archive then lines[1] = "第" .. data.stage .. "关胜利  " .. row.archive end
-                lines[#lines + 1] = heading .. "   占领 " .. row.occupied .. "/9" .. (row.bookStatus and "  "..row.bookStatus or "")
+                lines[#lines + 1] = heading .. "   占领 " .. row.occupied .. "/9"
                 lines[#lines + 1] = string.format("%s  %d 级   阵亡 %d 次", row.name, row.level, row.deaths)
                 local r = row.receipt
                 if r and r.accountStatus then
                     lines[#lines + 1] = r.accountSubmitted and
                         (r.xpGain > 0 and ("修行经验 +" .. r.xpGain .. "，下局核验") or "修行满级，通关 +1")
                         or r.accountStatus
+                end
+                if r and (r.equipmentGain or r.relicGain) then
+                    local function gain(kind)
+                        if not r[kind.."Gain"] then return "—" end
+                        return r[kind.."Submitted"] and "+"..r[kind.."Gain"] or "未确认"
+                    end
+                    lines[#lines + 1] = "熟练度  装备 "..gain("equipment").."  遗物 "..gain("relic")
                 end
                 for _, detail in ipairs(row.build) do
                     if not r or not r.accountStatus or #lines < 9 then lines[#lines + 1] = detail end

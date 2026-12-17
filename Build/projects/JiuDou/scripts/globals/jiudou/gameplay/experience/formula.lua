@@ -72,7 +72,7 @@ end
 
 --- 普通1完整曲线。6–21分平滑衔接，阈值和超前一级所需经验都按战斗时钟线性插值。
 function module.monster_pool(pool, seconds, total_exp, curve)
-    -- 曲线末点即满级经验。提前满级也从下一笔完整领取突破经验。
+    -- 曲线末点为 25 级。从这里开始完整领取经验。
     if curve and total_exp >= curve[#curve].xp then return non_negative(pool) end
     if seconds <= OPENING_SECONDS then return module.opening_pool(pool, seconds, total_exp) end
     pool = non_negative(pool)

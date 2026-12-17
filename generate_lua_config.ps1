@@ -332,6 +332,159 @@ function Get-RequiredUnitInteger {
     return $integer
 }
 
+function Expand-MonsterDifficulty {
+    param(
+        [System.Collections.IDictionary]$Units,
+        [System.Collections.IDictionary]$Difficulties,
+        [System.Collections.IDictionary]$Overrides
+    )
+
+    $bases = @(Get-MonsterUnitRawcodes $Units)
+    $allowedOverrides = @('HP', 'dmgplus1', 'def', 'goldRep', 'expReward', 'lumberReward',
+        'poolId', 'dropLevelMin', 'dropLevelMax', 'dropChancePercent', 'maxDrops')
+    $stageDigits = '1023456789ABCDEFGHIJ'
+    if ($Difficulties.Count -ne $stageDigits.Length) { throw 'PVE 难度表必须包含第 1 至 20 关' }
+    $usedOverrides = @{}
+    $expanded = [ordered]@{}
+    foreach ($rawcode in $Units.Keys) {
+        $base = $Units[$rawcode]
+        if (-not $base.Contains('baseUnitId')) {
+            $expanded.Add($rawcode, $base)
+            continue
+        }
+        if ($rawcode -cne $base.baseUnitId -or $bases -cnotcontains $rawcode -or
+            $base.modeId -ne 1 -or $base.difficultyLevel -ne 1) {
+            throw "unit 表仅接受普通 1 的基础怪物行：$rawcode"
+        }
+        for ($stage = 1; $stage -le $stageDigits.Length; $stage++) {
+            $stageId = [string]$stage
+            $rule = $Difficulties[$stageId]
+            if ($null -eq $rule) { throw "PVE 难度表缺少第 $stage 关" }
+            $code = $rawcode.Substring(0, 3) + $stageDigits[$stage - 1]
+            if ($code -cne $rawcode -and $Units.Contains($code)) { throw "PVE 逻辑编号冲突：$code" }
+            $row = [ordered]@{}
+            foreach ($field in $base.Keys) { $row[$field] = $base[$field] }
+            $row.modeId = if ($stage -le 10) { 1 } else { 2 }
+            $row.difficultyLevel = ($stage - 1) % 10 + 1
+            foreach ($field in @('HP', 'dmgplus1', 'goldRep', 'expReward')) {
+                $percent = Get-RequiredUnitInteger $rule $stageId ($field + 'Percent')
+                if ($percent -lt 0) { throw "PVE 难度倍率不能为负：$stageId.$field" }
+                $value = 1.0 * (Get-RequiredUnitInteger $base $rawcode $field) * $percent / 100
+                $row[$field] = if ($field -in @('HP', 'dmgplus1')) { [int][math]::Ceiling($value) } else { [int][math]::Floor($value) }
+            }
+            $row.def = (Get-RequiredUnitInteger $base $rawcode 'def') + (Get-RequiredUnitInteger $rule $stageId 'armorBonus')
+            if ($Overrides.Contains($code)) {
+                foreach ($field in $Overrides[$code].Keys) {
+                    if ($allowedOverrides -cnotcontains $field) { throw "PVE 覆盖字段无效：$code.$field" }
+                    $row[$field] = $Overrides[$code][$field]
+                }
+                $usedOverrides[$code] = $true
+            }
+            $expanded.Add($code, $row)
+        }
+    }
+    foreach ($code in $Overrides.Keys) {
+        if (-not $usedOverrides.ContainsKey($code)) { throw "PVE 覆盖找不到逻辑编号：$code" }
+    }
+    return $expanded
+}
+
+function Get-MonsterSpawnRawcode {
+    param([string]$BaseRawcode)
+
+    if ($BaseRawcode -cmatch '^N[1-9]([MR])1$') { return 'N1' + $Matches[1] + '1' }
+    return $BaseRawcode
+}
+
+function Add-RegionalMonsterTemplates {
+    param(
+        [System.Collections.IDictionary]$Objects,
+        [System.Collections.IDictionary]$Units,
+        [System.Collections.IDictionary]$Regions,
+        [System.Collections.IDictionary]$Roster
+    )
+
+    if ($Roster.Count -ne 9) { throw '区域普通兵配置必须包含第 1 至 9 区' }
+    for ($blockId = 1; $blockId -le 9; $blockId++) {
+        $data = $Roster[[string]$blockId]
+        $region = $Regions["Map_Block_$blockId"]
+        if ($null -eq $data -or $null -eq $region) { throw "区域普通兵配置缺少第 $blockId 区" }
+        $missile = [string]$data['rangedMissile']
+        if ($missile -notmatch '^Abilities\\Weapons\\.+\.mdl$') { throw "第 $blockId 区远程弹道无效：$missile" }
+        foreach ($role in @('melee', 'ranged')) {
+            $letter = if ($role -eq 'melee') { 'M' } else { 'R' }
+            $base = $Objects["N1${letter}1"]
+            $id = if ($blockId -eq 1) { "N1${letter}1" } else { "R$blockId${letter}1" }
+            $name = [string]$data["${role}Name"]
+            $model = [string]$data["${role}Model"]
+            $scale = [double]$data["${role}Scale"]
+            if ([string]::IsNullOrWhiteSpace($name) -or $model -notmatch '^(war3mapModel|units)\\.+\.mdx$' -or
+                [double]::IsNaN($scale) -or [double]::IsInfinity($scale) -or $scale -le 0) {
+                throw "第 $blockId 区 $role 单位名称、模型或缩放无效"
+            }
+
+            $object = $base
+            if ($blockId -ne 1) {
+                if ($Units.Contains($id) -or $Objects.Contains($id)) { throw "区域普通兵物编冲突：$id" }
+                $object = [ordered]@{}
+                foreach ($field in $base.Keys) { $object[$field] = $base[$field] }
+                $Objects.Add($id, $object)
+            }
+            $object['Name'] = $name
+            $object['file'] = $model
+            $object['modelScale'] = $scale
+            $tint = $data["${role}Tint"]
+            if ($null -ne $tint) {
+                if ($tint.Count -ne 3 -or @($tint | Where-Object { $_ -lt 0 -or $_ -gt 255 }).Count -gt 0) {
+                    throw "第 $blockId 区 $role 颜色需要三个 0 至 255 的分量"
+                }
+                $object['red'] = $tint[0]
+                $object['green'] = $tint[1]
+                $object['blue'] = $tint[2]
+            }
+            if ($role -eq 'ranged') {
+                $object['weapTp1'] = 'missile'
+                $object['Missileart_1'] = $missile
+                $object['Missilespeed_1'] = 900
+                $object['MissileHoming_1'] = 1
+            }
+            if ($blockId -ne 1) {
+                $entry = [ordered]@{ rawcode = $id }
+                foreach ($field in $object.Keys) { $entry[$field] = $object[$field] }
+                $Units.Add($id, $entry)
+            }
+            $region["${role}Object"] = $id
+        }
+    }
+}
+
+function Assert-MonsterSpawnTemplates {
+    param([System.Collections.IDictionary]$Units)
+
+    $dynamicFields = @('rawcode', 'Name', 'baseUnitId', 'modeId', 'difficultyLevel', 'tier',
+        'HP', 'dmgplus1', 'def', 'goldRep', 'expReward', 'lumberReward',
+        'poolId', 'dropLevelMin', 'dropLevelMax', 'dropChancePercent', 'maxDrops')
+    $templates = @{}
+    foreach ($rawcode in $Units.Keys) {
+        $unit = $Units[$rawcode]
+        if (-not $unit.Contains('baseUnitId')) { continue }
+        $physical = Get-MonsterSpawnRawcode $unit.baseUnitId
+        $template = $Units[$physical]
+        if ($null -eq $template -or $template.baseUnitId -cne $physical) {
+            throw "PVE 物编模板缺失：$rawcode -> $physical"
+        }
+        $templates[$physical] = $true
+        if ($physical -ceq $rawcode) { continue }
+        foreach ($field in (@($unit.Keys) + @($template.Keys) | Sort-Object -Unique)) {
+            if ($dynamicFields -contains $field) { continue }
+            if ((ConvertTo-LuaValue $unit[$field] 0) -cne (ConvertTo-LuaValue $template[$field] 0)) {
+                throw "PVE 共享模板的原生字段不兼容：$rawcode / $physical / $field"
+            }
+        }
+    }
+    if ($templates.Count -ne 22) { throw "PVE 实体模板应有 22 个，实际=$($templates.Count)" }
+}
+
 function Validate-MonsterExperience {
     param([Parameter(Mandatory = $true)][System.Collections.IDictionary]$Units)
 
@@ -374,12 +527,13 @@ function Validate-MonsterExperience {
         $lumber = Get-RequiredUnitInteger $unit $rawcode 'lumberReward'
         if ($lumber -lt 0) { throw "木材掉落不能为负数：$rawcode" }
         $gold = Get-RequiredUnitInteger $unit $rawcode 'goldRep'
-        if ($base -eq 'G0M1') {
-            if ($experience -ne 0 -or $gold -le 0) { throw "金币怪经验/金币奖励无效：$rawcode" }
-        } elseif ($base -eq 'X0M1') {
-            if ($experience -le 0 -or $gold -ne 0) { throw "经验怪经验/金币奖励无效：$rawcode" }
-        } elseif ($experience -le 0 -or $gold -le 0) {
-            throw "普通、精英和 Boss 变体的经验与金币奖励必须为正整数：$rawcode"
+        if ($experience -lt 0 -or $gold -lt 0 -or ($base -eq 'G0M1' -and $experience -ne 0) -or
+            ($base -eq 'X0M1' -and $gold -ne 0)) {
+            throw "PVE 怪物经验或金币配置无效：$rawcode"
+        }
+        if ((Get-RequiredUnitInteger $unit $rawcode 'HP') -lt 1 -or
+            (Get-RequiredUnitInteger $unit $rawcode 'dmgplus1') -lt 0) {
+            throw "PVE 怪物生命或攻击配置无效：$rawcode"
         }
 
         $chance = Get-RequiredUnitInteger $unit $rawcode 'dropChancePercent'
@@ -402,12 +556,13 @@ function Validate-MonsterExperience {
             throw "每阶必须恰有 60 个普通怪/精英难度变体：阶数=$tier / 实际=$($tierVariantCounts[[string]$tier])"
         }
     }
-    # 六个未扩展表格单位、两名召唤物和后羿的施法/视觉箭马甲与 PVE 变体并存。
-    if ($Units.Count -ne 771 -or ($Units.Count - $variantCount) -ne 11 -or
-        -not $Units.Contains('u0W1') -or -not $Units.Contains('u0E1') -or
+    $heroCount = @($Units.Values | Where-Object { $_['Primary'] -and $_['heroAbilList'] }).Count
+    if (($Units.Count - $variantCount - $heroCount) -ne 10 -or
+        -not $Units.Contains('u0W1') -or -not $Units.Contains('u0E1') -or -not $Units.Contains('u0E2') -or
         -not $Units.Contains('u0H1') -or -not $Units.Contains('u0H2') -or
+        -not $Units.Contains('u0H3') -or -not $Units.Contains('u0H4') -or
         -not $Units.Contains('T0D0')) {
-        throw "单位表应包含 760 个 PVE 变体、6 个未扩展表格单位、u0W1/u0E1 召唤物和 u0H1/u0H2 后羿马甲，实际单位数=$($Units.Count)"
+        throw "单位表应包含 760 个 PVE 变体、$heroCount 个可选英雄和 10 个功能单位，实际单位数=$($Units.Count)"
     }
     foreach ($base in $baseRawcodes) {
         for ($mode = 1; $mode -le 2; $mode++) {
@@ -463,8 +618,8 @@ function New-ExperienceConfig {
         initialExpBonusPercent = [int]$settingsSource.initialExpBonusPercent
         maxExpBonusPercent = [int]$settingsSource.maxExpBonusPercent
     }
-    if (($settings.maxLevel -ne 25) -or ($settings.initialExpBonusPercent -lt 0) -or ($settings.maxExpBonusPercent -lt $settings.initialExpBonusPercent)) {
-        throw '经验配置设置无效：最大等级必须为 25，经验加成上限不能低于初始值'
+    if (($settings.maxLevel -lt 25) -or ($settings.initialExpBonusPercent -lt 0) -or ($settings.maxExpBonusPercent -lt $settings.initialExpBonusPercent)) {
+        throw '经验配置设置无效：最大等级须覆盖 25 级的成长与突破，经验加成上限不能低于初始值'
     }
 
     $levels = [ordered]@{}
@@ -1036,7 +1191,7 @@ function New-EquipmentStatAbilities {
 function Get-DamageAttributeLabel {
     param([Parameter(Mandatory = $true)][string]$AttributeId)
 
-    $labels = @{ strength = '力量'; agility = '敏捷'; intelligence = '智力'; primary = '持有者主属性' }
+    $labels = @{ strength = '力量'; agility = '敏捷'; intelligence = '智力'; primary = '持有者主属性'; attack = '召唤者攻击力' }
     if (-not $labels.ContainsKey($AttributeId)) { throw "伤害属性 ID 无效：$AttributeId" }
     return $labels[$AttributeId]
 }
@@ -1551,7 +1706,7 @@ function Apply-CombatUnitTypeOverrides {
     # S0M1 等商店单位不属于战斗单位，保留其模板类型；u0W1 是战斗召唤物，纳入统一规则。
     foreach ($rawcode in $UnitTable.Sections.Keys) {
         $isCombatUnit = (
-            $rawcode -in @('u0W1', 'u0E1') -or
+            $rawcode -in @('u0W1', 'u0E1', 'u0E2') -or
             $rawcode -in @('G0M1', 'X0M1') -or
             $rawcode -eq 'T0D0' -or
             $UnitTable.Sections[$rawcode].Contains('baseUnitId') -or
@@ -1561,6 +1716,20 @@ function Apply-CombatUnitTypeOverrides {
         if (-not $isCombatUnit) { continue }
         $UnitTable.Sections[$rawcode]['atktype1'] = 'hero'
         $UnitTable.Sections[$rawcode]['defType'] = 'hero'
+        if ($rawcode -eq 'u0E2') {
+            # 冰霜巨龙用单体弹道触发 Lua 伤害，清除原版的溅射与冰冻技能。
+            $UnitTable.Sections[$rawcode]['abilList'] = ''
+            $UnitTable.Sections[$rawcode]['weapTp1'] = 'missile'
+            $UnitTable.Sections[$rawcode]['targs1'] = 'ground,air,structure,ward'
+        }
+        if ($rawcode -eq 'H0C0') {
+            # 矮人火枪使用原生 RifleImpact 在目标处着弹；英雄父模板使用飞行弹道。
+            $UnitTable.Sections[$rawcode]['weapTp1'] = 'instant'
+        }
+        if ($rawcode -eq 'H0L0') {
+            # 让原生普攻弹道显示电光，弹道接触目标时由引擎结算。
+            $UnitTable.Sections[$rawcode]['Missileart_1'] = 'Abilities\Spells\Orc\LightningBolt\LightningBoltMissile.mdl'
+        }
         if ($UnitTable.Sections[$rawcode].Contains('baseUnitId')) {
             # 奖励和装备由 Lua 从最终变体行结算，关闭物编原生经验、赏金和掉落，避免重复发放。
             foreach ($field in @('points', 'bountydice', 'bountysides', 'bountyplus', 'dropItems')) {
@@ -1575,7 +1744,7 @@ function Assert-CombatUnitTypes {
 
     foreach ($rawcode in $Units.Keys) {
         $isCombatUnit = (
-            $rawcode -in @('u0W1', 'u0E1') -or
+            $rawcode -in @('u0W1', 'u0E1', 'u0E2') -or
             $rawcode -in @('G0M1', 'X0M1') -or
             $rawcode -eq 'T0D0' -or
             $Units[$rawcode].Contains('baseUnitId') -or
@@ -1607,22 +1776,38 @@ function Apply-RoguelikeObjectOverrides {
         }
     }
 
-    $AbilityTable.Sections['A0W1']['DataA'] = @(0, 0, 0)
+    $sweep = $AbilityTable.Sections['A0W1']
+    # 同一个无目标施法命令由 Channel 接收，飞镖与原生伤害由 Lua 版本取代。
+    $sweep['_parent'] = 'ANcl'
+    $sweep['DataA'] = @(0, 0, 0)
+    $sweep['DataB'] = @(0, 0, 0)
+    $sweep['DataC'] = @(1, 1, 1)
+    $sweep['DataD'] = @(0, 0, 0)
+    $sweep['DataE'] = @(0, 0, 0)
+    $sweep['DataF'] = @('fanofknives', 'fanofknives', 'fanofknives')
+    $sweep['SelectUbertip'] = '挥舞金箍棒，横扫周围的敌人。'
 
-    $blink = $AbilityTable.Sections['A0W2']
-    $blink['_parent'] = 'ANcl'
-    $blink['Rng'] = @(1000, 1000, 1000)
-    $blink['DataA'] = @(0, 0, 0)
-    $blink['DataB'] = @(2, 2, 2)
-    $blink['DataC'] = @(0, 0, 0)
-    $blink['DataD'] = @(0, 0, 0)
-    $blink['DataE'] = @(0, 0, 0)
-    $blink['DataF'] = @('blink', 'blink', 'blink')
+    $leap = $AbilityTable.Sections['A0W2']
+    $leap['_parent'] = 'ANcl'
+    $leap['Rng'] = @(1000, 1000, 1000)
+    $leap['DataA'] = @(0, 0, 0)
+    $leap['DataB'] = @(2, 2, 2)
+    # Channel 的第 1 位控制已学习技能在命令卡上的可见性。
+    $leap['DataC'] = @(1, 1, 1)
+    $leap['DataD'] = @(0, 0, 0)
+    $leap['DataE'] = @(0, 0, 0)
+    $leap['DataF'] = @('blink', 'blink', 'blink')
+    $leap['SelectUbertip'] = '跃向目标区域，落地时挥棒重击周围的敌人。'
+    foreach ($cast in @($sweep, $leap)) {
+        foreach ($art in @('CasterArt', 'TargetArt', 'EffectArt', 'Missileart', 'SpecialArt')) {
+            $cast[$art] = ''
+        }
+    }
 
     $AbilityTable.Sections['A0W3']['DataA'] = @(0, 0)
     $AbilityTable.Sections['A0W3']['DataB'] = @(0, 0)
-    $AbilityTable.Sections['A0W3']['SelectUbertip'] = '攻击时叠加齐天战意并提高暴击概率。层数、持续时间与暴击伤害由 Lua 结算。'
-    $AbilityTable.Sections['A0W3']['Researchubertip'] = '攻击时叠加齐天战意并提高暴击概率。层数、持续时间与暴击伤害由 Lua 结算。'
+    $AbilityTable.Sections['A0W3']['SelectUbertip'] = '普攻命中叠加齐天战意，每层提高本技能的暴击概率，暴击时附加伤害。'
+    $AbilityTable.Sections['A0W3']['Researchubertip'] = $AbilityTable.Sections['A0W3']['SelectUbertip']
 
     foreach ($rawcode in @('A0N1', 'A0N2', 'A0B1', 'A0E1')) {
         if (-not $AbilityTable.Sections.Contains($rawcode)) { throw "伤害技能物编缺失：$rawcode" }
@@ -1642,10 +1827,16 @@ function Apply-RoguelikeObjectOverrides {
     # its visible projectile is the Lua-driven u0H2 ExplosiveBolt.
     $AbilityTable.Sections['A0N1']['Missileart'] = ''
     $AbilityTable.Sections['A0N1']['DataA'] = @(0, 0, 0)
-    $AbilityTable.Sections['A0N2']['_parent'] = 'ANcl'
-    foreach ($field in @('DataA', 'DataD', 'DataE')) { $AbilityTable.Sections['A0N2'][$field] = @(0, 0, 0) }
-    $AbilityTable.Sections['A0N2']['DataF'] = @('deathcoil', 'deathcoil', 'deathcoil')
-    $AbilityTable.Sections['A0N2']['Order'] = 'deathcoil'
+    $AbilityTable.Sections['R0H2']['checkDep'] = 0
+    foreach ($rawcode in @('u0H3', 'u0H4')) {
+        $UnitTable.Sections[$rawcode]['sight'] = 0
+        $UnitTable.Sections[$rawcode]['nsight'] = 0
+    }
+    $UnitTable.Sections['u0H3']['moveHeight'] = 130
+    # 原生凤凰持续掉血，纯视觉金乌需要活到 Lua 计时结束。
+    $UnitTable.Sections['u0H3']['regenHP'] = 0
+    $UnitTable.Sections['u0H4']['castpt'] = 0
+    $UnitTable.Sections['u0H4']['castbsw'] = 0
     $AbilityTable.Sections['A0N3']['_parent'] = 'AOcr'
     foreach ($field in @('DataA', 'DataB', 'DataC')) { $AbilityTable.Sections['A0N3'][$field] = @(0, 0, 0) }
     $AbilityTable.Sections['A0N4']['_parent'] = 'ANcl'
@@ -1657,8 +1848,8 @@ function Apply-RoguelikeObjectOverrides {
     }
     $AbilityTable.Sections['A0E3']['DataA'] = @(0, 0, 0)
     $AbilityTable.Sections['A0E4']['DataA'] = @(0, 0)
-    $AbilityTable.Sections['A0E4']['SelectUbertip'] = '指定区域召唤食尸鬼协战。冷却：<A0E4,Cool1> / <A0E4,Cool2> 秒；耗魔：<A0E4,Cost1> / <A0E4,Cost2>。军团存在时再次按 R 可献祭最近的一只食尸鬼并恢复生命；献祭治疗受本次召唤的总量上限约束。'
-    $AbilityTable.Sections['A0E4']['Researchubertip'] = '指定区域召唤食尸鬼协战。冷却：<A0E4,Cool1> / <A0E4,Cool2> 秒；耗魔：<A0E4,Cost1> / <A0E4,Cost2>。军团存在时再次按 R 可献祭最近的一只食尸鬼并恢复生命。'
+    $AbilityTable.Sections['A0E4']['SelectUbertip'] = '指定区域召唤 {summonCount} 只食尸鬼协战。「冰霜龙军」每级额外召唤 1 只冰霜巨龙。冷却：<A0E4,Cool1> / <A0E4,Cool2> 秒；耗魔：<A0E4,Cost1> / <A0E4,Cost2>。有食尸鬼存活时再次按 R 可献祭最近的一只食尸鬼并恢复生命；献祭治疗受本次召唤的总量上限约束。'
+    $AbilityTable.Sections['A0E4']['Researchubertip'] = '指定区域召唤 {summonCount} 只食尸鬼协战。「冰霜龙军」每级额外召唤 1 只冰霜巨龙。冷却：<A0E4,Cool1> / <A0E4,Cool2> 秒；耗魔：<A0E4,Cost1> / <A0E4,Cost2>。有食尸鬼存活时再次按 R 可献祭最近的一只食尸鬼并恢复生命。'
     # A0E2 and A0E4 are both point-target Channel spells. They must not share
     # the same base order ID or Warcraft may dispatch the click to the other spell.
     $AbilityTable.Sections['A0E4']['DataF'] = @('carrionswarm', 'carrionswarm')
@@ -1731,8 +1922,8 @@ function Apply-RoguelikeObjectOverrides {
         DataC = @(0, 0)
         DataD = @(0, 0)
         DataE = @(0, 0)
-        DataF = @('roar', 'roar')
-        Order = 'roar'
+        DataF = @('unholyfrenzy', 'unholyfrenzy')
+        Order = 'unholyfrenzy'
         Art = 'war3mapImage\selectHero\skills\a0e4.blp'
     }
     $AbilityTable.Sections['R0H1'] = [ordered]@{
@@ -1759,13 +1950,14 @@ function Apply-RoguelikeObjectOverrides {
         Order = 'cripple'
     }
 
+    $wukong = $UnitTable.Sections['H0W0']
     $UnitTable.Sections['u0W1'] = [ordered]@{
         _parent = 'ogru'
         Name = '猴兵'
         Tip = '猴兵'
         Ubertip = '由孙悟空的毫毛化身召唤，持续协助战斗。'
-        file = 'units\orc\HeroBladeMaster\HeroBladeMaster'
-        modelScale = 1
+        file = if ($wukong.Contains('file')) { $wukong.file } else { 'units\orc\HeroBladeMaster\HeroBladeMaster.mdx' }
+        modelScale = if ($wukong.Contains('modelScale')) { $wukong.modelScale } else { 1 }
         HP = 400
         def = 2
         spd = 290
@@ -1776,9 +1968,11 @@ function Apply-RoguelikeObjectOverrides {
         cool1 = 2
         rangeN1 = 100
         weapsOn = 1
-        dice1 = 0
-        sides1 = 0
+        # 正数的原生普攻触发伤害事件，额外伤害由 Lua 按英雄主属性结算。
+        dice1 = 1
+        sides1 = 1
         dmgplus1 = 0
+        deathType = 0
         bountydice = 0
         bountysides = 0
         bountyplus = 0
@@ -1851,13 +2045,17 @@ function Format-SkillDamageLines {
     param(
         [Parameter(Mandatory = $true)][string]$AttributeId,
         [Parameter(Mandatory = $true)][object[]]$Multipliers,
-        [Parameter(Mandatory = $true)][string]$Prefix
+        [Parameter(Mandatory = $true)][string]$Prefix,
+        [string]$DamageType = '魔法',
+        [int]$MultiplierScale = 10
     )
 
     $attributeText = Get-DamageAttributeLabel $AttributeId
     $lines = New-Object System.Collections.Generic.List[string]
     for ($index = 0; $index -lt $Multipliers.Count; $index = $index + 1) {
-        $lines.Add("$($index + 1)级造成 $(Format-TenthMultiplier ([int]$Multipliers[$index]))×${attributeText}的魔法伤害")
+        $multiplier = if ($MultiplierScale -eq 100) { Format-HundredthMultiplier ([int]$Multipliers[$index]) }
+                      else { Format-TenthMultiplier ([int]$Multipliers[$index]) }
+        $lines.Add("$($index + 1)级造成 ${multiplier}×${attributeText}的${DamageType}伤害")
     }
     return "$Prefix：" + [string]::Join('；', $lines.ToArray()) + '。'
 }
@@ -1906,6 +2104,8 @@ function Apply-SkillFormulaTooltips {
             $prefix = '伤害'
             if ($runtime.Contains('damageAttribute') -and $runtime.Contains('tickDamageMultiplierHundredth') -and $runtime.Contains('tickIntervalHundredths') -and $runtime.Contains('durationHundredths')) {
                 $formula = Format-TickDamageLines ([string]$runtime['damageAttribute']) @($runtime['tickDamageMultiplierHundredth']) ([int]$runtime['tickIntervalHundredths']) ([int]$runtime['durationHundredths'])
+            } elseif ($runtime.Contains('damageAttribute') -and $runtime.Contains('damageMultiplierHundredth')) {
+                $formula = Format-SkillDamageLines ([string]$runtime['damageAttribute']) @($runtime['damageMultiplierHundredth']) '每击伤害' -MultiplierScale 100
             } elseif ($runtime.Contains('damageAttribute') -and $runtime.Contains('damageMultiplierTenth')) {
                 $attributeKey = 'damageAttribute'
                 $multiplierKey = 'damageMultiplierTenth'
@@ -1917,7 +2117,8 @@ function Apply-SkillFormulaTooltips {
             if ($null -ne $formula) {
                 $formula = [string]$formula
             } elseif ($null -ne $attributeKey) {
-                $formula = Format-SkillDamageLines ([string]$runtime[$attributeKey]) @($runtime[$multiplierKey]) $prefix
+                $damageType = if ($skill -eq 'A0W3') { '物理' } else { '魔法' }
+                $formula = Format-SkillDamageLines ([string]$runtime[$attributeKey]) @($runtime[$multiplierKey]) $prefix $damageType
                 if ($hero -eq 'H0N0' -and $skill -eq 'A0N4' -and $runtime.Contains('finalDamageMultiplierTenth')) {
                     $formula += '|n第九箭：' + (Format-SkillDamageLines ([string]$runtime[$attributeKey]) @($runtime['finalDamageMultiplierTenth']) '中心坠日伤害')
                 }
@@ -1925,6 +2126,9 @@ function Apply-SkillFormulaTooltips {
                 $formula = "猴兵每次攻击造成 $(Format-TenthMultiplier ([int]$runtime['summonDamageMultiplierTenth']))×$(Get-DamageAttributeLabel ([string]$runtime['summonDamageAttribute']))的物理伤害。"
             } elseif ($runtime.Contains('summonDamageAttribute') -and $runtime.Contains('summonDamageMultiplierHundredth')) {
                 $formula = "食尸鬼每次攻击造成 $(Format-HundredthMultiplier ([int]$runtime['summonDamageMultiplierHundredth']))×$(Get-DamageAttributeLabel ([string]$runtime['summonDamageAttribute']))的物理伤害。"
+                if ($skill -eq 'A0E4') {
+                    $formula += "|n冰霜巨龙每次攻击造成 $(Format-HundredthMultiplier ([int]$runtime['frostWyrmDamageMultiplierHundredth']))×$(Get-DamageAttributeLabel ([string]$runtime['frostWyrmDamageAttribute']))的物理伤害。"
+                }
             } else {
                 continue
             }
@@ -1932,6 +2136,9 @@ function Apply-SkillFormulaTooltips {
             # SelectUbertip，供选将界面和运行时 Tooltip 读取。
             foreach ($field in @('SelectUbertip', 'Researchubertip')) {
                 $original = [string]$AbilityTable.Sections[$skill][$field]
+                if ($skill -eq 'A0E4') {
+                    $original = $original.Replace('{summonCount}', (@($runtime['summonCount'] | Select-Object -Unique) -join ' / '))
+                }
                 $AbilityTable.Sections[$skill][$field] = $original + '|n' + $formula
             }
         }
@@ -2029,24 +2236,15 @@ function New-RoguelikeConfig {
         }
         $effects[$effectId] = $effect
     }
-    foreach ($skill in @('A0W1', 'A0W2', 'A0W3', 'A0W4')) {
-        if ([int]$skillCounts["H0W0`:$skill"] -ne 2) {
-            throw "孙悟空每个技能必须恰有两个肉鸽效果：$skill"
-        }
-    }
-    foreach ($skill in @('A0E1', 'A0E2', 'A0E3', 'A0E4')) {
-        if ([int]$skillCounts["H0E0`:$skill"] -ne 2) {
-            throw "阿尔萨斯每个技能必须恰有两个肉鸽效果：$skill"
-        }
-    }
-    foreach ($skill in @('A0N1', 'A0N2', 'A0N3', 'A0N4')) {
-        if ([int]$skillCounts["H0N0`:$skill"] -ne 2) {
-            throw "后羿每个技能必须恰有两个肉鸽效果：$skill"
-        }
-    }
-    foreach ($skill in @('A0B1', 'A0B2', 'A0B3', 'A0B4')) {
-        if ([int]$skillCounts["H0B0`:$skill"] -ne 2) {
-            throw "牛魔王每个技能必须恰有两个肉鸽效果：$skill"
+    foreach ($heroId in $Units.Keys) {
+        $unit = $Units[$heroId]
+        if (-not $unit['Primary'] -or -not $unit['heroAbilList']) { continue }
+        foreach ($skill in ([string]$unit['heroAbilList'] -split ',')) {
+            $skill = $skill.Trim()
+            $expected = if ($heroId -eq 'H0E0' -and $skill -eq 'A0E4') { 3 } else { 2 }
+            if ([int]$skillCounts["${heroId}:$skill"] -ne $expected) {
+                throw "$heroId 的 $skill 技能须有 $expected 张肉鸽卡"
+            }
         }
     }
     $houyiQProjectileEffect = $effects['R_H_Q_TARGET']
@@ -2081,6 +2279,17 @@ function New-RoguelikeConfig {
             $skillRuntime[$hero][$skill][$key] = [int](Get-RoguelikeRequiredField $source 'scalarValue' "skill_runtime/$runtimeId")
         }
     }
+    $arthasR = $skillRuntime['H0E0']['A0E4']
+    $summonDamageAttributes = @('primary', 'attack')
+    if ($null -eq $arthasR -or -not $Units.Contains([string]$arthasR['frostWyrmRawcode']) -or
+        [int]$arthasR['frostWyrmDamageMultiplierHundredth'] -le 0 -or
+        [int]$arthasR['frostWyrmAttackIntervalHundredth'] -le 0) {
+        throw '阿尔萨斯亡灵大军缺少有效的冰霜巨龙配置：H0E0/A0E4'
+    }
+    if (-not $arthasR.Contains('frostWyrmDamageAttribute')) { $arthasR['frostWyrmDamageAttribute'] = 'primary' }
+    if ($summonDamageAttributes -notcontains [string]$arthasR['frostWyrmDamageAttribute']) {
+        throw '冰霜巨龙召唤伤害属性无效：H0E0/A0E4'
+    }
 
     # Q's visible arrow is Lua-driven. Keep its flight distance synchronized with
     # the three native casting ranges in ability.xlsx, which is the sole authoring surface.
@@ -2098,7 +2307,8 @@ function New-RoguelikeConfig {
     $formulaRequirements = @(
         @{ hero = 'H0W0'; skill = 'A0W1'; prefix = '' }, @{ hero = 'H0W0'; skill = 'A0W2'; prefix = '' },
         @{ hero = 'H0W0'; skill = 'A0W3'; prefix = 'proc' }, @{ hero = 'H0W0'; skill = 'A0W4'; prefix = 'summon' },
-        @{ hero = 'H0N0'; skill = 'A0N1'; prefix = '' }, @{ hero = 'H0N0'; skill = 'A0N2'; prefix = '' },
+        @{ hero = 'H0N0'; skill = 'A0N1'; prefix = '' },
+        @{ hero = 'H0N0'; skill = 'A0N2'; prefix = ''; multiplierKey = 'damageMultiplierHundredth' },
         @{ hero = 'H0N0'; skill = 'A0N3'; prefix = 'proc' }, @{ hero = 'H0N0'; skill = 'A0N4'; prefix = '' },
         @{ hero = 'H0B0'; skill = 'A0B1'; prefix = '' },
         @{ hero = 'H0B0'; skill = 'A0B4'; prefix = 'proc' }, @{ hero = 'H0E0'; skill = 'A0E1'; prefix = '' },
@@ -2138,11 +2348,11 @@ function New-RoguelikeConfig {
         if ($runtime.Contains('damage')) { throw "技能结算禁止保留固定 damage 数组：$hero/$skill" }
         $attributeKey = $requirement.prefix + 'DamageAttribute'
         $multiplierKey = $requirement.prefix + 'DamageMultiplierTenth'
-        if ($requirement.ContainsKey('multiplierKey')) { $multiplierKey = [string]$requirement.multiplierKey }
         if ($requirement.prefix -eq '') {
             $attributeKey = 'damageAttribute'
             $multiplierKey = 'damageMultiplierTenth'
         }
+        if ($requirement.ContainsKey('multiplierKey')) { $multiplierKey = [string]$requirement.multiplierKey }
         if (-not $runtime.Contains($attributeKey) -or -not $runtime.Contains($multiplierKey)) {
             throw "技能伤害公式字段缺失：$hero/$skill"
         }
@@ -2154,7 +2364,8 @@ function New-RoguelikeConfig {
             $runtime[$attributeKey] = 'primary'
             $configuredAttribute = 'primary'
         }
-        if ($damageAttributes -notcontains $configuredAttribute) {
+        $acceptedAttributes = if ($requirement.prefix -eq 'summon') { $summonDamageAttributes } else { $damageAttributes }
+        if ($acceptedAttributes -notcontains $configuredAttribute) {
             throw "技能伤害属性 ID 无效：$hero/$skill/$attributeKey"
         }
         $multipliers = $runtime[$multiplierKey]
@@ -2176,13 +2387,13 @@ function New-RoguelikeConfig {
             throw "技能伤害倍率等级数无效：$hero/$skill"
         }
         foreach ($multiplier in @($multipliers)) {
-            if ([int]$multiplier -le 0) { throw "技能伤害倍率必须为正整数十倍定点：$hero/$skill" }
+            if ([int]$multiplier -le 0) { throw "技能伤害倍率必须为正整数定点值：$hero/$skill" }
         }
     }
     $houyiRuntime = $skillRuntime['H0N0']
     foreach ($requirement in @(
-        @{ skill = 'A0N1'; keys = @('range', 'damageRadius', 'projectileSpeed') },
-        @{ skill = 'A0N2'; keys = @('range', 'projectileCount', 'projectileIntervalHundredths', 'bounceRange', 'bounceCount') },
+        @{ skill = 'A0N1'; keys = @('range', 'damageRadius', 'projectileSpeed', 'slowPercent', 'slowDurationHundredths') },
+        @{ skill = 'A0N2'; keys = @('range', 'durationHundredths', 'attackIntervalHundredths') },
         @{ skill = 'A0N3'; keys = @('maxStacks', 'duration', 'procArea', 'slowPercent', 'slowDurationHundredths', 'itemProcDamagePercent', 'itemProcAreaAdd') },
         @{ skill = 'A0N4'; keys = @('finalDamageMultiplierTenth', 'area', 'outerRadius', 'projectileCount', 'normalArea', 'finalArea', 'durationHundredths') }
     )) {
@@ -2247,6 +2458,11 @@ function New-AttributeConfig {
         lifesteal_percent = 'runtime_stat'
         armor_penetration = 'runtime_stat'
         damage_reduction_percent = 'runtime_stat'
+        cooldown_reduction_percent = 'runtime_stat'
+        strength_amplification_percent = 'runtime_stat'
+        agility_amplification_percent = 'runtime_stat'
+        intelligence_amplification_percent = 'runtime_stat'
+        final_damage_percent = 'runtime_stat'
         lumber_drop_bonus_percent = 'runtime_stat'
         kill_bonus_percent = 'runtime_stat'
     }
@@ -2336,7 +2552,12 @@ try {
         throw "excelCfg 必须位于项目根目录，不能放入 w2l Build 目录：$embeddedExcelDirectory"
     }
 
-    $unitTable = Read-ExcelObjectTable (Join-Path $excelDirectory 'unit.xlsx') 'unit' 'unitId'
+    $unitPath = Join-Path $excelDirectory 'unit.xlsx'
+    $unitTable = Read-ExcelObjectTable $unitPath 'unit' 'unitId'
+    $difficultyTable = Read-ExcelObjectTable $unitPath 'pve_difficulty' 'stageId'
+    $overrideTable = Read-ExcelObjectTable $unitPath 'pve_overrides' 'unitId' -AllowEmpty
+    $regionalRoster = Read-ExcelObjectTable $unitPath 'pve_region_roster' 'blockId'
+    $unitTable.Sections = Expand-MonsterDifficulty $unitTable.Sections $difficultyTable.Sections $overrideTable.Sections
     $abilityTable = Read-ExcelObjectTable (Join-Path $excelDirectory 'ability.xlsx') 'ability' 'abilityId'
     $itemTable = Read-ExcelObjectTable (Join-Path $excelDirectory 'item.xlsx') 'item' 'itemId'
     $buffTable = Read-ExcelObjectTable (Join-Path $excelDirectory 'buff.xlsx') 'buff' 'buffId'
@@ -2375,6 +2596,8 @@ try {
         $unit = $unitTable.Sections[$unitRawcode]
         if (-not $unit.Contains('Primary') -or [string]::IsNullOrWhiteSpace([string]$unit.Primary)) { continue }
         if (-not $unit.Contains('heroAbilList')) { continue }
+        # 英雄基础回蓝由 Lua 每秒结算，物编回复归零。
+        $unit['regenMana'] = 0
         foreach ($skillRawcode in ([string]$unit.heroAbilList -split ',')) {
             $skillRawcode = $skillRawcode.Trim()
             if ($skillRawcode -and $abilityTable.Sections.Contains($skillRawcode)) {
@@ -2387,6 +2610,37 @@ try {
     # 肉鸽覆盖会追加 u0W1 召唤物，因此必须在所有单位覆盖完成后统一写入战斗类型。
     Apply-CombatUnitTypeOverrides $unitTable
     Validate-MonsterExperience $unitTable.Sections
+
+    # 突袭首领复用狼王外观，剥离主线难度元数据、奖励和技能。
+    if ($unitTable.Sections.Contains('uRaB') -or $itemTable.Sections.Contains('IRDS') -or $abilityTable.Sections.Contains('ARDS')) {
+        throw '突袭物编 Rawcode 冲突：uRaB / IRDS / ARDS'
+    }
+    $raidBoss = [ordered]@{}
+    foreach ($key in $unitTable.Sections['B1M1'].Keys) {
+        $raidBoss[$key] = $unitTable.Sections['B1M1'][$key]
+    }
+    foreach ($key in @('baseUnitId', 'modeId', 'difficultyLevel', 'tier', 'poolId', 'dropLevelMin',
+        'dropLevelMax', 'dropChancePercent', 'maxDrops', 'activeAbilities', 'goldRep', 'expReward', 'lumberReward')) {
+        [void]$raidBoss.Remove($key)
+    }
+    $raidBoss['Name'] = '突袭首领'
+    $raidBoss['abilList'] = ''
+    $raidBoss['hideOnMinimap'] = 1
+    $raidBoss['hideHeroMinimap'] = 1
+    $unitTable.Sections['uRaB'] = $raidBoss
+    $abilityTable.Sections['ARDS'] = [ordered]@{
+        _parent='ANcl'; Name='选择要吞噬的装备'; hero=0; item=1; levels=1
+        reqLevel=0; levelSkip=0; Cool=0; Cost=0; Rng=0; Area=0
+        DataA=0; DataB=0; DataC=0; DataD=0; DataE=0; DataF='fanofknives'
+    }
+    $itemTable.Sections['IRDS'] = [ordered]@{
+        _parent='gcel'; Name='吞噬石'; Description='吞噬一件装备，将其效果留在英雄身上。'
+        Tip='吞噬石'; Ubertip='点击后选择一件装备。确认后消耗吞噬石和该装备，装备效果持续至本局结束。'
+        Art='ReplaceableTextures\CommandButtons\BTNGem.blp'
+        abilList='ARDS'; class='Permanent'; Level=1; goldcost=0; lumbercost=0
+        drop=0; droppable=1; sellable=0; pawnable=0; perishable=0; powerup=0
+        uses=0; usable=1; isEquipment=0; equipLevel=0; mergeable=0
+    }
 
     # slotType 是旧版“装备部位”字段。Warcraft 原生物品栏没有部位限制，
     # 装备类型由模板 ID 与套装部件 ID 表达；兼容保留旧 Excel 列时也不得输出该字段。
@@ -2438,6 +2692,7 @@ try {
     }
     $units = ConvertTo-ObjectConfig $unitTable.Sections
     Assert-CombatUnitTypes $units
+    Assert-MonsterSpawnTemplates $units
     foreach ($rawcode in @($units.Keys)) {
         $unit = $units[$rawcode]
         if (-not $unit.Contains('Primary')) { continue }
@@ -2468,7 +2723,16 @@ try {
     foreach ($rawcode in @($unitTable.Sections.Keys)) {
         # 普通近战、远程怪的所有难度变体只在战场显示。大写 ID 还需关闭英雄圆点。
         $row = $unitTable.Sections[$rawcode]
+        if ($row.Contains('baseUnitId')) {
+            $physical = Get-MonsterSpawnRawcode $row.baseUnitId
+            if ($rawcode -cne $physical) {
+                $units[$rawcode]['spawnRawcode'] = $physical
+                [void]$unitTable.Sections.Remove($rawcode)
+                continue
+            }
+        }
         if ($row.Contains('baseUnitId') -and $row.baseUnitId -cmatch '^N[1-9][MR]1$') {
+            $row['Name'] = $row.Name -replace '·一阶$', ''
             $row['hideOnMinimap'] = 1
             $row['hideHeroMinimap'] = 1
         }
@@ -2491,6 +2755,11 @@ try {
         $attributeTable = Read-ExcelObjectTable $roguelikePath 'attributes' 'attributeId'
         $roguelikeData = New-RoguelikeConfig $roguelikeSettingsTable $roguelikeEffectsTable $roguelikeRuntimeTable $units (ConvertTo-ObjectConfig $abilityTable.Sections)
         $abilityTable.Sections['R0H1'].DataA = @([int]$roguelikeData.lua.skillRuntime['H0N0']['A0N3'].slowPercent / 100.0)
+        $qRuntime = $roguelikeData.lua.skillRuntime['H0N0']['A0N1']
+        $qSlow = $abilityTable.Sections['R0H2']
+        $qSlow.DataA = @([int]$qRuntime.slowPercent / 100.0)
+        $qSlow.Dur = @([int]$qRuntime.slowDurationHundredths / 100.0)
+        $qSlow.HeroDur = $qSlow.Dur
         Apply-SkillFormulaTooltips $roguelikeData $abilityTable
         # AOcr stores its normal button text and extended tooltip per level.
         # A scalar only replaces rank 1, leaving inherited Critical Strike text
@@ -2551,12 +2820,16 @@ try {
         $skill['Researchtip'] = ''
         $skill['Researchubertip'] = ''
         # 学习面板的图标独立于施法按钮，使用已注册的同一套技能图。
-        $icon = 'war3mapImage\selectHero\skills\' + $skillRawcode.ToLowerInvariant() + '.blp'
+        $icon = $skill['Art']
+        if ([string]::IsNullOrWhiteSpace($icon)) {
+            $icon = 'war3mapImage\selectHero\skills\' + $skillRawcode.ToLowerInvariant() + '.blp'
+        }
         $skill['Art'] = $icon
         $skill['ResearchArt'] = $icon
     }
     $buffs = ConvertTo-ObjectConfig $buffTable.Sections
     $regions = Read-RegionsFromJass (Join-Path $mapDirectory 'war3map.j')
+    Add-RegionalMonsterTemplates $unitTable.Sections $units $regions $regionalRoster.Sections
     $equipmentData.statAbilities = $equipmentStatAbilities.luaData
 
     $lniDefinitions = @()

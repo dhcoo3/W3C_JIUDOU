@@ -9,6 +9,10 @@ local HERO_RAWCODES = {
     "H0N0",
     "H0B0",
     "H0E0",
+    "H0Z0",
+    "H0L0",
+    "H0C0",
+    "H0M0",
 }
 
 ---@class HeroDefinition
@@ -69,6 +73,14 @@ end
 ---@return HeroDefinition[] pool 只读英雄池引用
 function module.get_all()
     return heroes
+end
+
+-- 旧英雄使用选将专绘；新英雄直接读取原生 BLP，和物编里显示的图标相同。
+function module.image(folder, rawcode)
+    local records = folder == "portraits" and units or JiuDou.config.abilities
+    local icon = records[rawcode] and records[rawcode].Art
+    if type(icon) == "string" and icon:lower():match("^replaceabletextures") then return icon end
+    return japi.AssetsImage("selectHero/" .. folder .. "/" .. rawcode:lower())
 end
 
 --- 按 Rawcode 获取英雄数据。

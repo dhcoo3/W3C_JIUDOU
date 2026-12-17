@@ -207,6 +207,20 @@ function module.apply_signed_projection(hero, positive_abilities, negative_abili
     return true
 end
 
+--- 新生单位尚无属性技能，只添加实际用到的数位。
+function module.apply_initial_signed_projection(unit, positive_abilities, negative_abilities, value)
+    if value == 0 then return true end
+    local rawcodes = value < 0 and negative_abilities or positive_abilities
+    local maximum = module.get_max_projected_value(rawcodes)
+    local magnitude = math.abs(value)
+    if not maximum or magnitude ~= normalize_projected_value(magnitude, maximum) then return false end
+    for index, rawcode in ipairs(rawcodes) do
+        local digit = math.floor(magnitude / 10 ^ (index - 1)) % 10
+        if digit > 0 and not set_ability_level(unit, rawcode, digit + 1) then return false end
+    end
+    return true
+end
+
 ---@param hero unit
 ---@param abilities table
 ---@return boolean ready

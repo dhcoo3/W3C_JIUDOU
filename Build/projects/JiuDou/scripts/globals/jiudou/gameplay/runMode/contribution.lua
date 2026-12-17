@@ -89,11 +89,57 @@ local function record_death(game, info)
     end
 end
 
+local function describe_branch(row,hero)
+    local api = JiuDou.gameplay
+    local evolution = api.evolution and api.evolution.main
+    local rogue = api.rogue or {}
+    local state = rogue.state and rogue.state.get_by_hero and rogue.state.get_by_hero(hero)
+    local config = rogue.config or {}
+    row.branch = evolution and evolution.branch and evolution.branch(hero) or (state and state.specialization) or 0
+    local path_for = config.path or (rogue.talents and rogue.talents.path)
+    local path = path_for and path_for(row.heroCode, row.branch)
+    row.specialization = path and path[1] or ""
+    return evolution,state,config
+end
+
+function module.live(id)
+    local p=session and session.players[id]
+    if not p then return end
+    local row={id=id,hero=p.name,heroCode=p.code,kills=p.kills,damage=p.damage}
+    describe_branch(row,p.hero)
+    row.spec=row.specialization
+    return row
+end
+
+local function refresh_board(game,clock)
+    local now=math.floor(clock.elapsed)
+    if game.second==now then return end
+    game.second=now
+    local rows={}
+    for _,id in ipairs(game.order) do
+        local row=module.live(id)
+        local identity=game.identities[id]
+        if not identity then
+            local name,level=JiuDou.platform.kk.hud_identity(id)
+            identity={name=name,level=level}
+            game.identities[id]=identity
+        end
+        row.name,row.level=identity.name,identity.level
+        local archive=JiuDou.gameplay.meta.cultivation.view(id)
+        row.power=archive.available and archive.power or "—"
+        rows[#rows+1]=row
+    end
+    game.board:score_update(rows,jass.GetPlayerId(jass.GetLocalPlayer()))
+end
+
 function module.start(heroes, listen)
     local token = {}
-    session = {token = token, players = {}, heroes = {}, bosses = {}, dead = {}, sequence = 0}
+    session = {token = token, order={}, identities={}, players = {}, heroes = {}, bosses = {}, dead = {}, sequence = 0}
     for _, result in ipairs(heroes) do
         local p = new_player(result.unit)
+        p.name=result.hero and result.hero.name or result.name
+        p.code=result.hero and result.hero.rawcode or result.rawcode or ""
+        table.insert(session.order,result.playerId)
         session.players[result.playerId], session.heroes[result.unit] = p, p
     end
     -- 事件总线 off 只置 inactive，旧回调不能捕获包含单位句柄的整局数据。
@@ -114,10 +160,17 @@ function module.start(heroes, listen)
             game.bosses[unit], game.dead[id] = nil, nil
         end
     end, -60)
+    if UIBackdrop and UIButton and UIText and UIKit then
+        table.sort(session.order)
+        session.board=UIKit("jiudou_combat")
+        session.board:score_start()
+        bind("pve.tick",refresh_board,-61)
+    end
 end
 
 -- 监听器随 pve.rules 一同释放。
 function module.stop()
+    if session and session.board then session.board:score_stop() end
     session = nil
 end
 
@@ -138,15 +191,8 @@ local function capture_bosses(row, p)
 end
 
 local function capture_hero(row, hero)
-    local api = JiuDou.gameplay
-    local evolution = api.evolution and api.evolution.main
-    local rogue = api.rogue or {}
-    local state = rogue.state and rogue.state.get_by_hero and rogue.state.get_by_hero(hero)
-    local config = rogue.config or {}
-    row.branch = evolution and evolution.branch and evolution.branch(hero) or (state and state.specialization) or 0
-    local path_for = config.path or (rogue.talents and rogue.talents.path)
-    local path = path_for and path_for(row.heroCode, row.branch)
-    row.specialization = path and path[1] or ""
+    local api=JiuDou.gameplay
+    local evolution,state,config=describe_branch(row,hero)
     row.awakened = evolution and evolution.awakened and evolution.awakened(hero) or false
     for id, level in pairs(state and state.owned or {}) do
         local effect = config.get_effect and config.get_effect(id)

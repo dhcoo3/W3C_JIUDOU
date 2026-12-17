@@ -6,10 +6,11 @@ param(
     [switch]$EffectProbe,
     [switch]$ActorProbe,
     [switch]$UiProbe,
+    [switch]$PortraitProbe,
     [switch]$PrepareOnly
 )
 $ErrorActionPreference='Stop'
-if (([int]$ActorProbe.IsPresent + [int]$EffectProbe.IsPresent + [int]$UiProbe.IsPresent) -gt 1) {
+if (([int]$ActorProbe.IsPresent + [int]$EffectProbe.IsPresent + [int]$UiProbe.IsPresent + [int]$PortraitProbe.IsPresent) -gt 1) {
     throw 'Select one probe per sandbox run'
 }
 Set-StrictMode -Version 2
@@ -45,6 +46,9 @@ try {
         & '.\Build\vendor\w3x2lni\bin\w3x2lni-lua.exe' tools/sandbox/actor_probe.lua ".codex_tmp/visual-sandbox/$run/in/Visual.w3x"
         if ($LASTEXITCODE -ne 0) {throw 'Failed to stage actor probe'}
         'ACTOR' | Set-Content "$inputDir\actor.txt" -Encoding ASCII
+    }
+    if ($PortraitProbe) {
+        'PORTRAIT' | Set-Content "$inputDir\portrait.txt" -Encoding ASCII
     }
     $runHash=(Get-FileHash -LiteralPath "$inputDir\Visual.w3x").Hash
     $runHash | Set-Content "$inputDir\expected.txt" -Encoding ASCII
@@ -108,8 +112,21 @@ try {
             if ($trace -notmatch "(?m)^ACTOR $cue ") {throw "Missing actor event $cue"}
         }
     }
-    foreach ($phase in 1..5) {
-        if (!(Get-ChildItem -Path "$outputDir\p$phase-*.jpg")) { throw "No frames in phase $phase" }
+    if ($PortraitProbe) {
+        Add-Type -AssemblyName System.Drawing
+        foreach ($size in '1024x768','1600x900') {
+            $img=[Drawing.Image]::FromFile("$outputDir\seal6-$size.jpg")
+            try {
+                if ("$($img.Width)x$($img.Height)" -ne $size) {throw "Incorrect capture dimensions for $size"}
+            } finally { $img.Dispose() }
+        }
+        foreach ($marker in 'SEAL6_PORTRAIT_OK 4:3 ','SEAL6_PORTRAIT_OK 16:9 ','SEAL6_NAV_REWARD_OK','GM_ROUTE_PASS') {
+            if (!$trace.Contains($marker)) {throw "Missing GM probe marker $marker"}
+        }
+    } else {
+        foreach ($phase in 1..5) {
+            if (!(Get-ChildItem -Path "$outputDir\p$phase-*.jpg")) { throw "No frames in phase $phase" }
+        }
     }
     $frames=@(Get-ChildItem "$outputDir\*.jpg").Count
     Write-Output "SCRIPT PASS $run. Review $frames client frames separately."

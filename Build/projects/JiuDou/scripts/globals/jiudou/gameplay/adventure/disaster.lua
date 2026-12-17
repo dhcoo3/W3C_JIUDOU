@@ -36,6 +36,13 @@ function disaster.stop()
     current = nil
 end
 
+function disaster.shielded(unit)
+    for _, boss in pairs(current and current.bosses or {}) do
+        if boss.unit == unit then return boss.shieldUntil ~= nil end
+    end
+    return false
+end
+
 ---@param id integer
 ---@return boolean
 function disaster.set_contract(id)
@@ -78,6 +85,7 @@ local CIRCLE = {
     [7] = {"落锤", "|cffdf9fff", "bossBolt"},
     [8] = {"霜袭", "|cff77e7ff", "bossRime"},
 }
+local CHARGE_CUE = {"冲锋", "|cffffa340"}
 
 -- 施法提示不覆盖远处玩家的任务信息。只在最后一步显示文字时判断本地玩家。
 local function nearby(game, boss, text, target)
@@ -100,7 +108,7 @@ local function label(owner, text, unit)
         local tag = jass.CreateTextTag()
         if not tag or tag == 0 then return end
         owner.label = tag
-        if not unit then position(tag, owner.x, owner.y, 94) end
+        if not unit then position(tag, owner.x, owner.labelY or owner.y, owner.sequence and 145 or 94) end
     end
     if owner.text ~= text then
         if unit then jass.SetTextTagPosUnit(owner.label, unit, 155) end
@@ -346,12 +354,15 @@ local function clear_warning(zone)
     zone.markers = {}
 end
 
-local function circle_label(zone, now)
+local function warning_label(zone, now)
     local cue = CIRCLE[zone.kind]
+    if zone.kind == 1 and zone.sequence then cue = CHARGE_CUE end
     if not cue or zone.pulses <= 0 then return end
     local remaining = math.ceil(math.max(0, zone.due - now) * 4) / 4
     local hits = zone.pulses > 1 and " ×" .. zone.pulses or ""
-    label(zone, string.format("%s%s %g秒%s|r", cue[2], cue[1], remaining, hits))
+    local order = zone.sequence and (zone.sequence .. ". ") or ""
+    local color = zone.sequence and "|cffffdc9e" or cue[2]
+    label(zone, string.format("%s%s%s %g秒%s|r", color, order, cue[1], remaining, hits))
 end
 
 local function sidestep(dx, dy, frost_on_right)
@@ -361,8 +372,11 @@ local function sidestep(dx, dy, frost_on_right)
     return dx * dy > 0 and "向左上或右下躲" or "向右上或左下躲"
 end
 
-local function warn_area(game, boss, x, y, kind, delay)
+local function warn_area(game, boss, x, y, kind, delay, sequence)
     local zone = {due = game.now + delay, id = boss.id, source = boss.unit, kind = kind, x = x, y = y, radius = 260, pulses = 1}
+    zone.sequence = sequence
+    if kind == 1 and sequence then zone.labelY = y - 95 end
+    if sequence == 3 then zone.labelY = y + 120 end
     record(game, boss, "warning", kind)
     if kind == 2 or kind == 8 then zone.pulses = 3 end
     zone.markers = {}
@@ -374,22 +388,30 @@ local function warn_area(game, boss, x, y, kind, delay)
         local angle = math.deg(math.atan(dy, dx))
         zone.angle = angle
         if boss.id == 1 and jass.SetUnitAnimationByIndex then jass.SetUnitAnimationByIndex(boss.unit, 6) end
+        zone.points = {}
         for index = -3, 2 do
-            local px, py = x + index * zone.dx, y + index * zone.dy
-            zone.markers[#zone.markers + 1] = field.hold(field.fx.warningArrow, px, py, delay, angle)
+            zone.points[#zone.points + 1] = {x + index * zone.dx, y + index * zone.dy}
+        end
+        local outline = field.charge_outline(zone.points, zone.radius, delay)
+        if outline then
+            zone.markers = outline
+        else
+            for _, point in ipairs(zone.points) do
+                zone.markers[#zone.markers + 1] = field.hold(field.fx.warningArrow, point[1], point[2], delay, angle)
+            end
         end
     else
         zone.markers[1] = field.hold(field.fx.warningRing, x, y, delay + zone.pulses - 1)
-        circle_label(zone, game.now)
     end
+    warning_label(zone, game.now)
     table.insert(game.zones, zone)
     return zone
 end
 
 local function hits(zone, hero)
     if not zone.dx then return field.near(hero, zone.x, zone.y, zone.radius) end
-    for index = -3, 2 do
-        if field.near(hero, zone.x + index * zone.dx, zone.y + index * zone.dy, zone.radius) then return true end
+    for _, point in ipairs(zone.points) do
+        if field.near(hero, point[1], point[2], zone.radius) then return true end
     end
     return false
 end
@@ -409,8 +431,8 @@ local function pulse(game, zone)
         if zone.id == 1 and jass.SetUnitAnimationByIndex then jass.SetUnitAnimationByIndex(zone.source, 7) end
         -- 狼影沿六个判定点的中线运动，不移动首领本体。
         field.effect(field.fx.wolfSpirit, zone.x - zone.dx / 2, zone.y - zone.dy / 2, zone.angle)
-        for i = -3, 2 do
-            field.effect(model, zone.x + i * zone.dx, zone.y + i * zone.dy, zone.angle)
+        for _, point in ipairs(zone.points) do
+            field.effect(model, point[1], point[2], zone.angle)
         end
     else
         field.effect(model, zone.x, zone.y)
@@ -447,20 +469,20 @@ local function cast(game, boss, target)
         nearby(game, boss, "拦截首领右上方的橙色援军", target)
     elseif id == 9 and boss.phase == 3 then
         -- 沿东西方向封路，保留南北两条退路。落锤固定在原目标点，不在读条中追踪。
-        warn_area(game, boss, x - 180, y, 2, 1.75)
-        warn_area(game, boss, x + 180, y, 2, 2.25)
-        if boss.enraged then warn_area(game, boss, x, y, 7, 3.25) end
+        warn_area(game, boss, x - 180, y, 2, 1.75, 1)
+        warn_area(game, boss, x + 180, y, 2, 2.25, 2)
+        if boss.enraged then warn_area(game, boss, x, y, 7, 3.25, 3) end
     elseif id == 9 and boss.phase == 2 and boss.hammerNext then
         boss.hammerNext = false
-        warn_area(game, boss, x, y, 7, 1.75)
-        warn_area(game, boss, x, y + 230, 8, 3)
+        warn_area(game, boss, x, y, 7, 1.75, 1)
+        warn_area(game, boss, x, y + 230, 8, 3, 2)
         nearby(game, boss, "冰雷 · 向下离开落锤和霜圈", target)
     elseif id == 1 or id == 9 then
-        local line = warn_area(game, boss, x, y, 1, 1.75)
+        local line = warn_area(game, boss, x, y, 1, 1.75, id == 9 and 1 or nil)
         local text = "冲锋 · " .. sidestep(line.dx, line.dy, id == 9)
         if id == 9 then
             if boss.phase == 2 then boss.hammerNext = true end
-            warn_area(game, boss, x + 180, y, 8, 3)
+            warn_area(game, boss, x + 180, y, 8, 3, 2)
             text = text .. "，再避开右侧霜圈"
         end
         nearby(game, boss, text, target)
@@ -548,7 +570,7 @@ function disaster.tick(game)
                 table.remove(game.zones, index)
             end
         end
-        if zone.pulses > 0 and game.zones[index] == zone then circle_label(zone, game.now) end
+        if zone.pulses > 0 and game.zones[index] == zone then warning_label(zone, game.now) end
     end
 end
 

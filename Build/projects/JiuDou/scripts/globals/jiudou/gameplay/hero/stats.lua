@@ -14,13 +14,20 @@ local resource_api = JiuDou.core and JiuDou.core.resource
 local module = {}
 local ATTACK_SPEED_MIN_PERCENT = 1
 local ATTACK_SPEED_MAX_PERCENT = 500
+local BASE_MANA_REGEN = 2
 module.ATTACK_SPEED_MAX_PERCENT = ATTACK_SPEED_MAX_PERCENT
 module.ATTACK_SPEED_MAX_BONUS_PERCENT = ATTACK_SPEED_MAX_PERCENT - 100
 local empty_values = attribute_schema.empty
 local copy_values = attribute_schema.copy
 local function copy_snapshot(values)
     local copy = copy_values(values)
+    values = values or {}
     copy.primary_total = copy.strength + copy.agility + copy.intelligence
+    copy.strength_before_amplification = values.strength_before_amplification or copy.strength
+    copy.agility_before_amplification = values.agility_before_amplification or copy.agility
+    copy.intelligence_before_amplification = values.intelligence_before_amplification or copy.intelligence
+    copy.attack_from_attributes = values.attack_from_attributes or 0
+    copy.permanent_damage_bp = values.permanent_damage_bp or 0
     return copy
 end
 
@@ -115,18 +122,18 @@ local function calculate_attack_speed_projection(state, total)
     return attack_speed_percent, attack_speed_percent - 100
 end
 
-local function apply_primary_attribute(hero, state, attribute_id, getter, setter, source_total)
-    if type(getter) ~= "function" then
-        return source_total
-    end
-    local current = math.floor(tonumber(getter(hero, true)) or 0)
+local function apply_primary_attribute(hero, state, attribute_id, getter, setter, source_total, amplification)
+    local current = getter and math.floor(tonumber(getter(hero, true)) or 0) or 0
+    -- 移除上次完整投影（固定加值和增幅），保留两次刷新之间的原生成长。
     local native_base = current - (state.appliedSources[attribute_id] or 0)
-    local target = math.max(0, native_base + source_total)
+    local before_amplification = math.max(0, native_base + source_total)
+    local target = math.floor(before_amplification * (100.0 + amplification) / 100)
+    if not getter then return target, before_amplification end
     if target ~= current and type(setter) == "function" then
         setter(hero, target, true)
     end
     state.appliedSources[attribute_id] = target - native_base
-    return target
+    return target, before_amplification
 end
 
 local function notify_listeners(hero, snapshot)
@@ -390,17 +397,27 @@ function module.refresh(hero)
     end
     local total = sum_sources(hero)
     local snapshot = empty_values()
-    snapshot.strength = apply_primary_attribute(hero, state, "strength", jass.GetHeroStr, jass.SetHeroStr, total.strength)
-    snapshot.agility = apply_primary_attribute(hero, state, "agility", jass.GetHeroAgi, jass.SetHeroAgi, total.agility)
-    snapshot.intelligence = apply_primary_attribute(hero, state, "intelligence", jass.GetHeroInt, jass.SetHeroInt, total.intelligence)
+    snapshot.strength_amplification_percent = math.max(-100, total.strength_amplification_percent)
+    snapshot.agility_amplification_percent = math.max(-100, total.agility_amplification_percent)
+    snapshot.intelligence_amplification_percent = math.max(-100, total.intelligence_amplification_percent)
+    snapshot.final_damage_percent = math.max(0, total.final_damage_percent)
+    snapshot.strength, snapshot.strength_before_amplification = apply_primary_attribute(
+        hero, state, "strength", jass.GetHeroStr, jass.SetHeroStr,
+        total.strength, snapshot.strength_amplification_percent)
+    snapshot.agility, snapshot.agility_before_amplification = apply_primary_attribute(
+        hero, state, "agility", jass.GetHeroAgi, jass.SetHeroAgi,
+        total.agility, snapshot.agility_amplification_percent)
+    snapshot.intelligence, snapshot.intelligence_before_amplification = apply_primary_attribute(
+        hero, state, "intelligence", jass.GetHeroInt, jass.SetHeroInt,
+        total.intelligence, snapshot.intelligence_amplification_percent)
 
     local abilities = equipment_config.statAbilities
     local primary_value = snapshot[state.primaryAttribute] or 0
-    local attribute_attack = primary_value * 2
+    snapshot.attack_from_attributes = primary_value * 2
         + snapshot.strength + snapshot.agility + snapshot.intelligence - primary_value
     -- 主属性原生攻击奖励已归零，因此全部项目属性攻击力只投影一次。
     local desired_hidden_attack = limit_projection(state, "attack", abilities.attack,
-        abilities.attackDecrease, attribute_attack + total.attack)
+        abilities.attackDecrease, snapshot.attack_from_attributes + total.attack)
     if state.applied.attack ~= desired_hidden_attack then
         if not native_projector.apply_signed_projection(
             hero, abilities.attack, abilities.attackDecrease, desired_hidden_attack, state.applied.attack
@@ -447,6 +464,7 @@ function module.refresh(hero)
     end
 
     snapshot.attack = (state.baseAttack or 0) + desired_hidden_attack
+    snapshot.permanent_damage_bp = state.permanentDamageBp
     snapshot.health = desired_health
     snapshot.armor = math.floor(desired_armor_tenth / 10)
     snapshot.moveSpeed = (state.baseMoveSpeed or 0) + total.moveSpeed
@@ -464,7 +482,8 @@ function module.refresh(hero)
     snapshot.skill_crit_percent = math.max(0, math.min(100, total.skill_crit_percent))
     snapshot.armor_penetration = math.max(0, total.armor_penetration)
     snapshot.damage_reduction_percent = math.max(0, math.min(100, total.damage_reduction_percent))
-    snapshot.mana_regen = math.max(0, total.mana_regen)
+    snapshot.cooldown_reduction_percent = math.max(0, math.min(50, total.cooldown_reduction_percent))
+    snapshot.mana_regen = math.max(0, BASE_MANA_REGEN + total.mana_regen)
     snapshot.lifesteal_percent = math.max(0, total.lifesteal_percent)
     snapshot.lumber_drop_bonus_percent = total.lumber_drop_bonus_percent
     snapshot.kill_bonus_percent = total.kill_bonus_percent
@@ -479,6 +498,7 @@ function module.get_stat(hero, id)
 end
 
 --- 返回最终属性快照。攻击、生命、护甲和攻速已包含三维派生、固定加成及百分比结算。
+--- 快照另含三维增幅前点数、投影上限前的三维换算攻击和局外直伤基点。
 ---@param hero unit
 ---@return table<string, integer> snapshot
 function module.get_snapshot(hero)

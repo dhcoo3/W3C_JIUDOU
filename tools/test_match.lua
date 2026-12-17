@@ -474,3 +474,59 @@ assert(training_started and timer.destroyed and proc.current() == "running")
 assert(proc.context().data.hero_results == finished and proc.context().data.monster_seed == 19)
 assert(not match.summary().seed and not match.is_finished())
 print("Match OK: victory/timeout/wipe, quit, 4:3 text, revive, spectator, 2 local perspectives, selection, leave, cleanup")
+
+-- 独立 GM 地图通过同一选将入口发放免费次数，点刷新仍走候选同步流程。
+publish("gameplay.runMode.main", {start = noop})
+local chat_trigger, chat, refresh_text, selection_ui
+j.TriggerRegisterPlayerChatEvent = function(t, id)
+    assert(id == 0)
+    chat_trigger = t
+end
+j.GetEventPlayerChatString = function() return chat end
+UIKit = function()
+    return setmetatable({
+        show = function(_, callbacks) selection_ui = callbacks return true end,
+        set_refresh_text = function(_, text) refresh_text = text end,
+    }, {__index = function() return noop end})
+end
+local gm_picker
+dofile("tools/gm/inject.lua")(function(name)
+    local file = assert(io.open(root .. "gameplay/" .. name .. ".lua", "rb"))
+    local content = file:read("a")
+    file:close()
+    return content
+end, function(name, content)
+    if name == "selectHero/main" then gm_picker = assert(load(content, name))() end
+end)
+local archive_mode = "offline"
+archive.snapshot = function() return archive_mode end
+LK_DEBUG = true
+local function send_chat(text, id)
+    chat, leaver = text, id or 0
+    assert(chat_trigger and not chat_trigger.destroyed)
+    chat_trigger.fire()
+end
+for _, mode in ipairs({selection, assert(config.decode("TRAINING|1|0"))}) do
+    reset(1)
+    assert(proc.change("hero_select", mode) and gm_picker.start(mode, noop))
+    assert(refresh_text == "免费刷新（1）")
+    send_chat("-gm refresh", 1)
+    send_chat("-gm refresh 99")
+    archive_mode = "test"
+    send_chat("-gm refresh")
+    assert(refresh_text == "免费刷新（1）")
+    archive_mode = "offline"
+    outgoing = nil
+    send_chat("-GM refresh")
+    assert(refresh_text == "免费刷新（100）" and outgoing == nil)
+    send_chat("-刷新英雄")
+    assert(refresh_text == "免费刷新（199）")
+    selection_ui.onRefresh()
+    assert(outgoing:find("^REFRESH_REQUEST|"))
+    receive(0, outgoing)
+    assert(outgoing:find("^REFRESH|"))
+    receive(0, outgoing)
+    assert(refresh_text == "免费刷新（198）")
+    assert(gm_picker.stop() and chat_trigger.destroyed)
+end
+print("PASS GM hero selection: free refresh +99, cumulative, normal consumption, and offline guard")

@@ -20,6 +20,26 @@ local CHOICE_TIME = 20
 
 --- 每项包含专精技能、觉醒触发技能、两种分支和觉醒说明。伤害沿用英雄原有技能倍率。
 local profiles = {
+    H0Z0 = {
+        ability="A0Z1", active="A0Z4", name="风火双轮",
+        {"闹海", "落点半径 +70，双轮和落点多打两名敌人"}, {"降魔", "集中落点伤害，强化点火爆发"},
+        awaken="三昧余焰", effect="主动爆轮一秒后在自身位置再爆一次，造成半伤",
+    },
+    H0L0 = {
+        ability="A0L1", active="A0L4", name="天公落雷",
+        {"行雷布雨", "落雷多跳两名不同的敌人"}, {"独尊天罚", "第一道主雷获得额外伤害"},
+        awaken="九天震霆", effect="主动轰雷后追加一道重雷，打王追原目标，打群追原落点",
+    },
+    H0C0 = {
+        ability="A0C1", active="A0C4", name="第三枪",
+        {"定点破甲", "同靶三枪获得更重的破甲弹"}, {"游猎快枪", "重弹命中或该枪直接击杀后强化两枪"},
+        awaken="破阵尾弹", effect="主动破城弹命中精英或首领，若目标仍存活，0.6 秒后再向它补一发尾弹",
+    },
+    H0M0 = {
+        ability="A0M1", active="A0M3", name="墨家机枢",
+        {"连廊", "分别立枢，让连线脉冲扫过怪群"}, {"合枢", "两束交射校准目标，再用墨矢引爆"},
+        awaken="移枢留矢", effect="搬枢后旧位置补射一矢",
+    },
     H0N0 = {
         ability = "A0N1", active = "A0N1", name = "贯日箭",
         {"万箭齐发", "扇射清场，左右各加一箭"},
@@ -81,16 +101,16 @@ end
 --- 返回专精分支。训练场与未专精英雄使用原技能。
 ---@param hero unit
 ---@return integer
-function module.branch(hero)
+function module.branch(hero, family)
     local state = heroes[hero]
-    return state and state.branch or 0
+    return state and (not family or state.code == family) and state.branch or 0
 end
 
 ---@param hero unit
 ---@return boolean
-function module.awakened(hero)
+function module.awakened(hero, family)
     local state = heroes[hero]
-    return state ~= nil and state.awakened
+    return state ~= nil and (not family or state.code == family) and state.awakened
 end
 
 function module.boss_damage_percent(hero)
@@ -105,8 +125,10 @@ end
 
 function module.area_bonus(hero, rawcode)
     local extra = breakthrough_radius(hero, rawcode)
-    if rawcode == "A0W2" or rawcode == "A0B4" or rawcode == "A0E2" then
-        return (module.branch(hero) == 1 and module.AREA_BONUS or 0) + extra
+    local state = heroes[hero]
+    if state and state.branch == 1 and state.profile.ability == rawcode
+        and (rawcode == "A0W2" or rawcode == "A0B4" or rawcode == "A0E2") then
+        return module.AREA_BONUS + extra
     end
     return extra
 end
@@ -142,10 +164,16 @@ local function leveling(state)
     return rogue and rogue.currentOffer ~= nil
 end
 
+local choiceVisible, covered = false, false
+local function present()
+    panel:show(choiceVisible and not covered and not collapsed)
+    minimized:show(choiceVisible and not covered and collapsed)
+end
+
 local function visible(state, show)
     if not panel or jass.GetLocalPlayer() ~= jass.Player(state.id) then return end
-    panel:show(show and not collapsed)
-    minimized:show(show and collapsed)
+    choiceVisible = show
+    present()
     if show then
         local seconds = math.ceil(state.remaining)
         heading:text("|cfff6d48b天赋专精 · " .. state.profile.name .. "|r    |cff83e4e7" .. seconds .. " 秒|r后默认左侧")
@@ -389,6 +417,12 @@ local function build_panel()
         :size(0.097, 0.020):relation(UI_ALIGN_TOP, UIGame, UI_ALIGN_TOP, 0, -0.098)
         :texture("UI\\JiuDou\\row-on.blp"):fontSize(9):show(false)
     minimized:onEvent(eventKind.uiLeftClick, toggle)
+    if UIKit then
+        UIKit("jiudou_combat"):on_meta_cover("evolution", function(on)
+            covered = on
+            present()
+        end)
+    end
     for index = 1, 2 do
         local option = state and state.profile[index]
         local button = UIButton("jiudou_rogue_reward:evolution_" .. index, panel)
@@ -396,12 +430,12 @@ local function build_panel()
             :texture("UI\\JiuDou\\chip.blp"):fontSize(9)
         if option then
             local path = JiuDou.gameplay.rogue.talents.path(state.code, index)
-            local meta = JiuDou.gameplay.meta
-            local record = meta and meta.heroes and meta.heroes.hint(state.id, state.code, index) or ""
+            local record = ""
             local seal = JiuDou.gameplay.seal
             if not training and seal and seal.main then record=record..seal.main.hint(state.id,state.code,index) end
             button:text("|cfff6d48b" .. option[1] .. "|r  |cff83e4e7-e" .. index .. "|r|n"
-                .. option[2] .. "|n|cff83e4e7" .. path[3] .. "|r|n稀有 · " .. path.rareName
+                .. option[2] .. "|n|cff83e4e7" .. path[3] .. "|r"
+                .. (path.rareName and "|n稀有 · " .. path.rareName or "")
                 .. (record ~= "" and "|n|cfff6d48b" .. record .. "|r" or ""))
         end
         button:onEvent(eventKind.uiLeftClick, function()
@@ -413,6 +447,8 @@ local function build_panel()
 end
 
 local function clear_panel()
+    if panel and UIKit then UIKit("jiudou_combat"):on_meta_cover("evolution", nil) end
+    choiceVisible, covered = false, false
     if panel then class.destroy(panel) end
     if minimized then class.destroy(minimized) end
     panel, heading, minimized, collapsed = nil, nil, nil, false

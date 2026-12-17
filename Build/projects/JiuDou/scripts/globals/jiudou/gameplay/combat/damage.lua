@@ -127,6 +127,9 @@ local direct_origins = {
     ["skill.A0N1"] = true, ["skill.A0N2"] = true, ["skill.A0N4"] = true,
     ["skill.A0B1"] = true, ["skill.A0B4"] = true, ["skill.A0E1"] = true,
     ["skill.A0W4"] = true, ["skill.A0W2.clone"] = true, ["skill.A0E4"] = true,
+    ["skill.A0Z4"] = true, ["skill.A0L1"] = true, ["skill.A0L3"] = true, ["skill.A0L4"] = true,
+    ["skill.A0C1"] = true, ["skill.A0C3"] = true, ["skill.A0C4"] = true,
+    ["skill.A0M1"] = true, ["skill.A0M3"] = true, ["skill.A0M4"] = true,
 }
 
 local function is_direct(report)
@@ -162,7 +165,8 @@ local function pierced_damage(amount, target, penetration)
     if type(armor) ~= "number" then
         local code = J.I2C and jass.GetUnitTypeId and J.I2C(jass.GetUnitTypeId(target))
         local unit = code and JiuDou.config.units[code]
-        armor = hero_stats.get_stat(target, "armor") or (unit and unit.def) or 0
+        local registered = registered_targets[handle_id(target)]
+        armor = hero_stats.get_stat(target, "armor") or (registered and registered.armor) or (unit and unit.def) or 0
     end
     if armor <= 0 then return amount end
     return amount * (1000 + armor) / (1000 + math.max(0, armor - penetration))
@@ -174,13 +178,15 @@ local function resolve_hit(report, owner, raw_amount)
         if write_event_damage(0) then return false end
     end
     local origin = report.origin
-    local skill_hit = direct_origins[origin] or origin == "skill.A0E3" or origin == "skill.A0W3"
+    local trial_skill = type(origin) == "string" and origin:match("^skill%.(A0[ZLCM][1-4])")
+    local skill_hit = direct_origins[origin] or origin == "skill.A0E3" or origin == "skill.A0W3" or trial_skill
     local equipment_hit = type(origin) == "string" and origin:sub(1, 10) == "equipment."
     local amount = raw_amount
     if owner and (basic or skill_hit or equipment_hit) then
         amount = pierced_damage(amount, report.target, stat(owner, "armor_penetration"))
         local prefix = basic and "basic" or "skill"
         if roll(stat(owner, prefix .. "_crit_percent")) then
+            report.isCritical = true
             amount = amount * stat(owner, prefix .. "_crit_damage_percent", 150) / 100
         end
     end
@@ -195,7 +201,27 @@ local function resolve_hit(report, owner, raw_amount)
         report.adjustedAmount = amount
         return amount > 0
     end
+    report.isCritical = false
     return true
+end
+
+local function emit_hit_resolved(report, parent, owner, amount)
+    if not owner or not events or amount <= 0 then return end
+    -- 猴兵的原生攻击和主人的属性伤害属于同一棒，合用原生命中的飘字。
+    if report.origin == "skill.A0W4" and parent and parent.isBasicAttack
+        and parent.target == report.target and parent.source ~= owner and report.source == owner
+        and hero_sources[handle_id(parent.source)] == owner then
+        parent.summonFloatAmount = (parent.summonFloatAmount or 0) + amount
+        parent.summonFloatCritical = parent.summonFloatCritical or report.isCritical
+        return
+    end
+    events.emit("combat.hit_resolved", {
+        owner = owner,
+        target = report.target,
+        amount = amount + (report.summonFloatAmount or 0),
+        isBasicAttack = report.isBasicAttack and owner == report.source,
+        isCritical = report.isCritical == true or report.summonFloatCritical == true,
+    })
 end
 
 local function on_unit_damaged()
@@ -216,6 +242,7 @@ local function on_unit_damaged()
     if not scripted and not is_internal_damage and api and api.EXGetEventDamageData then
         is_basic_attack = api.EXGetEventDamageData(2) == 1
     end
+    local parent = active_report
     local report = {
         source = source,
         target = target,
@@ -224,7 +251,7 @@ local function on_unit_damaged()
         synthetic = false,
         isBasicAttack = is_basic_attack,
         origin = active_call and active_call.source == source and active_call.target == target and active_call.origin or nil,
-        parent = active_report,
+        parent = parent,
     }
     local owner = hero_sources[handle_id(source)]
     if owner == true then owner = source end
@@ -264,15 +291,17 @@ local function on_unit_damaged()
     active_report = report
     emit(report)
     if is_basic_attack and report.amount > 0 and events then events.emit("combat.basic_hit", report) end
-    active_report, report.parent = report.parent, nil
+    active_report, report.parent = parent, nil
 
     -- 召唤物按登记的英雄归属结算。统一补偿一次，避免二次触发攻击特效或越过封印血线。
     local dealt = 0
-    local boss = registered_targets[handle_id(target)] == "boss"
+    local registered = registered_targets[handle_id(target)]
+    local boss = registered and registered.boss
     local adventure = JiuDou.gameplay.adventure and JiuDou.gameplay.adventure.main
-    local extraPercent, finalPercent = 0,0
+    local extraPercent = 0
+    local finalPercent = stat(owner, "final_damage_percent")
     if owner and adventure and adventure.damage_bonus then
-        extraPercent,finalPercent=adventure.damage_bonus(owner,boss,report.origin)
+        extraPercent = adventure.damage_bonus(owner,boss,report.origin)
     end
     local permanent = direct and owner and hero_stats.get_permanent_damage_bp
         and hero_stats.get_permanent_damage_bp(owner) or 0
@@ -325,6 +354,7 @@ local function on_unit_damaged()
         if challenge then challenge.hit(credit,actual) end
         if sourceKind then seal.main.record(owner,sourceKind,targetKind,actual,base,setBp) end
     end
+    emit_hit_resolved(report, parent, owner, report.amount + dealt)
     local steal = is_basic_attack and stat(owner, "lifesteal_percent") or 0
     if steal > 0 and is_alive(owner) then
         local remaining = math.max(0, jass.GetUnitState(target, jass.UNIT_STATE_LIFE))
@@ -431,17 +461,20 @@ end
 
 ---@param target unit
 ---@param is_boss boolean|nil 只标记主线首领，不含封印和援军
+---@param armor number|nil JAPI 不可用时使用的逻辑变体护甲
 ---@return boolean registered
-function module.register_target(target, is_boss)
+function module.register_target(target, is_boss, armor)
     if not started or target == nil or damage_trigger == nil then return false end
     local target_id = handle_id(target)
     if target_id == nil then return false end
-    if registered_targets[target_id] then
-        if is_boss then registered_targets[target_id] = "boss" end
+    local registered = registered_targets[target_id]
+    if registered then
+        if is_boss then registered.boss = true end
+        if armor ~= nil then registered.armor = armor end
         return true
     end
     jass.TriggerRegisterUnitEvent(damage_trigger, target, jass.EVENT_UNIT_DAMAGED)
-    registered_targets[target_id] = is_boss and "boss" or true
+    registered_targets[target_id] = {boss = is_boss, armor = armor}
     return true
 end
 

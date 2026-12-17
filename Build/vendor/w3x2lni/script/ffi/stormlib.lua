@@ -24,6 +24,7 @@ ffi.cdef[[
     bool SFileAddFileEx(uint32_t hMpq, const wchar_t* szFileName, const char* szArchivedName, unsigned long dwFlags, unsigned long dwCompression, unsigned long dwCompressionNext);
     bool SFileExtractFile(uint32_t hMpq, const char* szToExtract, const wchar_t* szExtracted, unsigned long dwSearchScope);
     bool SFileHasFile(uint32_t hMpq, const char* szFileName);
+    unsigned long SFileGetMaxFileCount(uint32_t hMpq);
     bool SFileSetMaxFileCount(uint32_t hMpq, unsigned long dwMaxFileCount);
     
     bool SFileCreateFile(uint32_t hMpq, const char* szArchivedName, unsigned long long FileTime, unsigned long dwFileSize, unsigned long lcLocale, unsigned long dwFlags, uint32_t* phFile);
@@ -243,6 +244,19 @@ function archive:number_of_files()
         return 0
     end
     return pinfo[0]
+end
+
+function archive:ensure_file_capacity(filecount)
+    if self.handle == 0 then
+        return false
+    end
+    if stormlib.SFileGetMaxFileCount(self.handle) >= filecount then
+        return true
+    end
+    if not stormlib.SFileSetMaxFileCount(self.handle, filecount) then
+        return false, tonumber(ffi.C.GetLastError())
+    end
+    return true
 end
 
 local m = {}

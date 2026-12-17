@@ -88,6 +88,76 @@ function field.release(fx)
     end
 end
 
+local function hold_outline(duration, trace)
+    local api = JiuDou.runtime.japi
+    if not clock or not (japi and japi.Z and api.DzSetEffectPos and api.EXEffectMatScale
+        and api.EXEffectMatRotateY and api.EXEffectMatRotateZ) then return end
+    local pieces, failed = {}, false
+    trace(function(ax, ay, bx, by)
+        if failed then return end
+        local dx, dy = bx - ax, by - ay
+        local ground_length = math.sqrt(dx * dx + dy * dy)
+        if ground_length < 0.01 then return end
+        local x, y = (ax + bx) / 2, (ay + by) / 2
+        local fx = field.hold("war3mapModel\\jdv_warning_edge.mdx", x, y, duration)
+        if not fx then failed = true return end
+        pieces[#pieces + 1] = fx
+        local az, bz = japi.Z(ax, ay), japi.Z(bx, by)
+        local rise = bz - az
+        local length = math.sqrt(ground_length * ground_length + rise * rise)
+        api.EXEffectMatScale(fx.handle, (length + 4) / 128, 1, 1)
+        if rise ~= 0 then api.EXEffectMatRotateY(fx.handle, -math.deg(math.atan(rise, ground_length))) end
+        api.EXEffectMatRotateZ(fx.handle, math.deg(math.atan(dy, dx)))
+        api.DzSetEffectPos(fx.handle, x, y, (az + bz) / 2 + 12)
+    end)
+    if failed then
+        for _, fx in ipairs(pieces) do field.release(fx) end
+        return
+    end
+    return pieces
+end
+
+local function trace_arc(segment, x, y, radius, first, last)
+    local count = math.max(1, math.ceil(math.abs(last - first) / (math.pi / 16)))
+    local ax, ay = x + radius * math.cos(first), y + radius * math.sin(first)
+    for i = 1, count do
+        local angle = first + (last - first) * i / count
+        local bx, by = x + radius * math.cos(angle), y + radius * math.sin(angle)
+        segment(ax, ay, bx, by)
+        ax, ay = bx, by
+    end
+end
+
+-- 等距圆串的外边界在相邻两个判定圆的交点处接合。
+function field.charge_outline(points, radius, duration)
+    local dx, dy = points[2][1] - points[1][1], points[2][2] - points[1][2]
+    local heading = math.atan(dy, dx)
+    local joint = math.acos(math.min(1, math.sqrt(dx * dx + dy * dy) / (2 * radius)))
+    return hold_outline(duration, function(segment)
+        for i, point in ipairs(points) do
+            local left = i == 1 and math.pi or math.pi - joint
+            local right = i == #points and 0 or joint
+            trace_arc(segment, point[1], point[2], radius, heading + right, heading + left)
+            trace_arc(segment, point[1], point[2], radius, heading - left, heading - right)
+        end
+    end)
+end
+
+function field.sector_outline(x, y, heading, half_angle, radius, duration)
+    return hold_outline(duration, function(segment)
+        trace_arc(segment, x, y, radius, heading - half_angle, heading + half_angle)
+        for side = -1, 1, 2 do
+            local angle = heading + side * half_angle
+            local dx, dy = radius * math.cos(angle), radius * math.sin(angle)
+            local count = math.ceil(radius / 100)
+            for i = 1, count do
+                segment(x + dx * (i - 1) / count, y + dy * (i - 1) / count,
+                    x + dx * i / count, y + dy * i / count)
+            end
+        end
+    end)
+end
+
 ---@param text string
 ---@param player_id integer|nil
 ---@param seconds number|nil
@@ -156,14 +226,13 @@ end
 function field.spawn(rawcode, x, y, expires, owner)
     local variant = config.get_variant_rawcode(rawcode)
     if not variant then return nil end
-    local a, b, c, d = variant:byte(1, 4)
-    local id = ((a * 256 + b) * 256 + c) * 256 + d
-    local unit = jass.CreateUnit(owner or jass.Player(12), id, x, y, 270)
+    local unit = config.create_variant_unit(owner or jass.Player(12), variant, x, y, 270)
     if not unit or unit == 0 then return nil end
     temporary[unit] = expires
     current = current + 1
     peak = math.max(peak, current)
-    damage.register_target(unit)
+    local row = JiuDou.config.units[variant]
+    damage.register_target(unit, nil, row and row.def)
     return unit
 end
 

@@ -2,7 +2,6 @@
 local j = J.Common
 local M = {}
 local WRITE_PRODUCTION = false
-local catalog = JiuDou.module("gameplay.adventure.catalog")
 local schema = JiuDou.module("platform.archive_schema")
 local codec = JiuDou.module("platform.archive_codec")
 local adapter = JiuDou.module("platform.kk_adapter")
@@ -41,7 +40,7 @@ end
 
 local function read_all(ids)
     local mode = detect()
-    local result, parts = {mode = mode, cleared = {}, books = {}, accounts = {}, heroes = {}, seals = {}, achievements = {}, events = {}}, {mode}
+    local result, parts = {mode = mode, cleared = {}, equipment = {}, relic = {}, accounts = {}, heroes = {}, seals = {}, achievements = {}, events = {}}, {mode}
     if mode == "test" or mode == "live" then
         local stamp = request("Integer", 11)
         if type(stamp) == "number" and stamp >= 1 and stamp <= 4294967295 and stamp % 1 == 0 then
@@ -57,9 +56,11 @@ local function read_all(ids)
         end
         parts[#parts + 1] = id .. "=" .. tostring(result.cleared[id] or "x")
         if mode == "test" and result.cleared[id] ~= nil then
-            local raw = request("String", 5, player, schema.key("relic", mode))
-            if request("Integer", 6, player) == 0 and catalog.decode(raw) then
-                result.books[id] = raw == "" and string.rep("0", 16) or raw:lower()
+            for _,kind in ipairs(schema.itemKeys) do
+                local value = request("String", 5, player, schema.key(kind, mode))
+                if request("Integer", 6, player) == 0 and codec.decode_items(kind, value) then
+                    result[kind][id] = value
+                end
             end
             local account = request("String", 5, player, schema.key("account", mode))
             if request("Integer", 6, player) == 0 and codec.decode_account(account) then
@@ -119,9 +120,9 @@ local function optional_fields(snapshot, ids, first, last)
     for index = first, last do
         local id = ids[index]
         accounts[#accounts+1] = account_token(snapshot, id)
-        books[#books+1] = snapshot.books[id] or "-"
+        books[#books+1] = token(snapshot.equipment[id]) .. ";" .. token(snapshot.relic[id])
     end
-    return table.concat(accounts, ",") .. "|" .. table.concat(books)
+    return table.concat(accounts, ",") .. "|" .. table.concat(books, ",")
 end
 
 local MAX_PACKET = 200
@@ -129,7 +130,7 @@ local function packets(snapshot, ids, encoded)
     if snapshot.mode ~= "test" then return {encoded} end
     local packet = encoded .. "|" .. optional_fields(snapshot, ids, 1, #ids)
     if #packet <= MAX_PACKET then return {packet} end
-    -- 短记录维持原两席一包。完整档含战印、成就与活动每席最多 356 字符，改用两包。
+    -- 先按两席一包发送，超过上限时切为每席两段。
     local count = 1 + math.ceil(#ids / 2)
     local chunks = {"#1/" .. count .. "#" .. encoded}
     for first = 1, #ids, 2 do
@@ -151,12 +152,12 @@ local function packets(snapshot, ids, encoded)
     return chunks
 end
 
-local function compare_fields(snapshot, ids, first, last, fields, badAccounts, badBooks, badFields)
+local function compare_fields(snapshot, ids, first, last, fields, badAccounts, badFields)
     local accounts, books = fields:match("^([^|]*)|(.*)$")
-    if not accounts then accounts, books = "", fields end -- 旧包只有图鉴
-    local tokens = {}
+    if not accounts then accounts, books = "", "" end
+    local tokens, pairsBySeat = {}, {}
     for token in (accounts .. ","):gmatch("([^,]*),") do tokens[#tokens+1] = token end
-    local pos = 1
+    for pair in (books .. ","):gmatch("([^,]*),") do pairsBySeat[#pairsBySeat+1] = pair end
     for index = first, last do
         local id = ids[index]
         local values = {}
@@ -185,12 +186,16 @@ local function compare_fields(snapshot, ids, first, last, fields, badAccounts, b
             badFields[id] = badFields[id] or {}
             badFields[id].event = true
         end
-        local width = books:sub(pos, pos) == "-" and 1 or 16
-        if books:sub(pos, pos + width - 1) ~= (snapshot.books[id] or "-") then badBooks[id] = true end
-        pos = pos + width
-    end
-    if pos ~= #books + 1 then
-        for index = first, last do badBooks[ids[index]] = true end
+        local pair = #pairsBySeat == last-first+1 and pairsBySeat[index-first+1] or ""
+        local eq,rel = pair:match("^([^;]*);([^;]*)$")
+        if eq ~= token(snapshot.equipment[id]) then
+            badFields[id] = badFields[id] or {}
+            badFields[id].equipment = true
+        end
+        if rel ~= token(snapshot.relic[id]) then
+            badFields[id] = badFields[id] or {}
+            badFields[id].relic = true
+        end
     end
 end
 
@@ -218,14 +223,15 @@ function M.prepare(scope, callback)
         if human(id) then ids[#ids + 1], waiting[id] = id, true end
     end
     local snapshot, encoded = read_all(ids)
-    local badAccounts, badBooks, badFields = {}, {}, {}
+    local badAccounts, badFields = {}, {}
     local done, remaining, consensus = false, #ids, nil
     local function finish(ok)
         if done then return end
         done = true
-        state = ok and snapshot or {mode = "error", cleared = {}, books = {}, accounts = {}, heroes = {}, seals = {}, achievements = {}, events = {}}
+        state = ok and snapshot or {mode = "error", cleared = {}, equipment = {}, relic = {}, accounts = {}, heroes = {}, seals = {}, achievements = {}, events = {}}
         for _, id in ipairs(ids) do
-            if badBooks[id] then state.books[id] = nil end
+            if badFields[id] and badFields[id].equipment then state.equipment[id] = nil end
+            if badFields[id] and badFields[id].relic then state.relic[id] = nil end
             if badAccounts[id] then state.accounts[id] = nil end
             if badFields[id] and badFields[id].seal then state.seals[id] = nil end
             if badFields[id] and badFields[id].achievement then state.achievements[id] = nil end
@@ -270,16 +276,16 @@ function M.prepare(scope, callback)
             if consensus and progress ~= consensus then finish(false) return end
             consensus = progress
             if total == 1 and snapshot.mode == "test" then
-                compare_fields(snapshot, ids, 1, #ids, optional or "", badAccounts, badBooks, badFields)
+                compare_fields(snapshot, ids, 1, #ids, optional or "", badAccounts, badFields)
             end
         elseif total == 1 + 2 * #ids then
             local i = math.floor(part / 2)
             if box[2*i] and box[2*i+1] then
-                compare_fields(snapshot, ids, i, i, box[2*i] .. box[2*i+1], badAccounts, badBooks, badFields)
+                compare_fields(snapshot, ids, i, i, box[2*i] .. box[2*i+1], badAccounts, badFields)
             end
         else
             local first = 2 * part - 3
-            compare_fields(snapshot, ids, first, math.min(first+1, #ids), fields, badAccounts, badBooks, badFields)
+            compare_fields(snapshot, ids, first, math.min(first+1, #ids), fields, badAccounts, badFields)
         end
         if box.received == total then
             waiting[id], remaining = nil, remaining - 1
@@ -301,7 +307,8 @@ function M.prepare(scope, callback)
                     complete = box[1 + math.ceil(i / 2)]
                 end
                 if not complete then
-                    badAccounts[pid], badBooks[pid], snapshot.heroes[pid], snapshot.seals[pid] = true, true, nil, nil
+                    badAccounts[pid], snapshot.heroes[pid], snapshot.seals[pid] = true, nil, nil
+                    snapshot.equipment[pid], snapshot.relic[pid] = nil, nil
                     snapshot.achievements[pid], snapshot.events[pid] = nil, nil
                 end
             end
@@ -337,11 +344,6 @@ function M.snapshot(id)
     return state and state.mode or "error", state and state.cleared[id], not disqualified
 end
 
--- 图鉴数据必须经过开局共同读回。重复通关也允许补图鉴，不回写历史进度。
-function M.relics(id)
-    if state and state.mode=="test" then return catalog.decode(state.books[id]) end
-end
-
 -- 同步选关和选将均已完成。入局名单此后不再追加。
 function M.begin_run(seed, session, heroes)
     if not selected or settled or runId then return nil end
@@ -363,19 +365,23 @@ end
 function M.hero_profile(id)
     local raw = state and state.mode == "test" and state.heroes[id]
     if not raw then return nil end
-    local result = {points = codec.decode_hero(1, raw[1])}
-    -- 活动档先提交目标，图鉴随后镜像。只从已同步的合法活动记录取较大值，不重复加点。
-    local event = codec.decode_event(state.events[id])
-    if event and event.hero>0 and result.points then
-        local api = JiuDou.gameplay.event
-        local current = api and api.rules and api.rules.current(state.startTime)
-        if current and event.period<=current.period and result.points[event.hero]<event.points then
-            result.points[event.hero]=event.points
-            result.repair=true
+    local xp = codec.decode_hero(1,raw[1])
+    -- 旧巡界档可能比旧图鉴先落盘。只在迁移前取目标较大值，v2 永远忽略旧目标。
+    if xp and xp.legacy then
+        local event = codec.decode_event(state.events[id])
+        if not event and raw[1]~="" then
+            -- 已有旧星点时无法排除巡界待补记，先保护旧值，待读取正常再升级。
+            return {}
+        end
+        if event and event.hero>0 then
+            local api=JiuDou.gameplay.event
+            local current=api and api.rules and api.rules.current(state.startTime)
+            if current and event.period<=current.period then
+                xp[event.hero]=math.max(xp[event.hero],event.points*10)
+            end
         end
     end
-    for i = 2, #schema.heroKeys do result[i-1] = codec.decode_hero(i, raw[i]) end
-    return result
+    return {xp=xp}
 end
 
 function M.get_profile(id)
@@ -385,7 +391,9 @@ function M.get_profile(id)
         startTime = state and state.startTime, event = state and codec.decode_event(state.events[id]),
         heroes = M.hero_profile(id), account = account, canSaveAccount = account ~= nil and state.startTime ~= nil,
         mode = state and state.mode or "error", selected = selected, runId = runId,
-        cleared = state and state.cleared[id], book = state and state.books[id],
+        cleared = state and state.cleared[id],
+        equipment = state and codec.decode_items("equipment", state.equipment[id]),
+        relic = state and codec.decode_items("relic", state.relic[id]),
         started = roster and roster[id] == true, playing = human(id),
         disabled = disqualified or not not (rawget(_G, "JDTestLog") or rawget(_G, "QABranch")),
     }

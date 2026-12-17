@@ -1,4 +1,4 @@
---- 满级后的三选一。只在同步操作与 PVE 公共时钟内推进，view 不消费随机数或改变状态。
+--- 25 级解锁的三选一。只在同步操作与 PVE 公共时钟内推进。
 local jass = J.Common
 local core = JiuDou.core
 local xp = JiuDou.module("gameplay.experience.main")
@@ -82,7 +82,7 @@ local function generate(state, paid)
     state.offer = {paid = paid, deadline = elapsed + TIMEOUT,
         options = {first, stat_card(second, scale), stat_card(third, scale)}}
     state.revision = state.revision + 1
-    field.notice((paid and "命运祭献 · 已扣1500金" or "满级突破 · 第" .. (state.count + 1) .. "次")
+    field.notice((paid and "命运祭献 · 已扣1500金" or "突破 · 第" .. (state.count + 1) .. "次")
         .. "，请选择强化，30秒后自动选「" .. first.label .. "」。", state.id)
 end
 
@@ -124,7 +124,7 @@ end
 --- 只从已同步的操作入口调用，不能由本地 UI 直接扣款。
 function module.sacrifice(id)
     local state = players[id]
-    if not state or not state.overflow then return false, "英雄满级后解锁" end
+    if not state or not state.overflow then return false, "英雄 25 级解锁" end
     if state.offer or ready(state) then return false, "请先完成待选强化" end
     if state.paid >= SACRIFICES then return false, "本局祭献已用完" end
     if not gold.adjust_sync(id, -PRICE, "命运祭献") then return false, "命运祭献需要1500金币" end
@@ -146,16 +146,20 @@ function module.view(id)
     local state = players[id]
     if not state then return nil end
     local offer = state.offer
-    local view = {pending = offer ~= nil, revision = state.revision, options = {}}
+    local view = {
+        pending = offer ~= nil, revision = state.revision, options = {},
+        unlocked = state.overflow ~= nil, count = state.count, paid = offer and offer.paid,
+        history = table.concat(state.route, " · "),
+    }
     if offer then
-        view.title = offer.paid and "祭献 · 高品质" or ("满级突破 " .. (state.count + 1) .. "/" .. xp.BREAKTHROUGH_LIMIT)
+        view.title = offer.paid and "祭献 · 高品质" or ("突破 " .. (state.count + 1) .. "/" .. xp.BREAKTHROUGH_LIMIT)
         view.info = math.max(0, math.ceil(offer.deadline - elapsed)) .. "秒后自动选首项"
         for i, card in ipairs(offer.options) do
             view.options[i] = {label = card.label, detail = card.detail}
         end
     else
         view.title = "突破 " .. state.count .. "/" .. xp.BREAKTHROUGH_LIMIT
-        view.info = not state.overflow and ("满级后首档需" .. xp.BREAKTHROUGH_COSTS[1] .. "经验")
+        view.info = not state.overflow and ("25 级解锁，首档需" .. xp.BREAKTHROUGH_COSTS[1] .. "经验")
             or (state.count == xp.BREAKTHROUGH_LIMIT and "本局突破已满"
             or ("经验 " .. (state.overflow - xp.BREAKTHROUGH_THRESHOLDS[state.count])
                 .. "/" .. xp.BREAKTHROUGH_COSTS[state.count + 1]))
@@ -178,7 +182,7 @@ function module.tick(_, seconds)
             local overflow = xp.get_overflow(state.hero)
             if overflow and not state.overflow then
                 state.revision = state.revision + 1
-                field.notice("满级！突破依次需要" .. table.concat(xp.BREAKTHROUGH_COSTS, "、")
+                field.notice("突破已解锁，依次需要" .. table.concat(xp.BREAKTHROUGH_COSTS, "、")
                     .. "经验，也可花" .. PRICE .. "金祭献。", id)
             end
             state.overflow = overflow

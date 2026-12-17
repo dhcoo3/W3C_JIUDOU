@@ -103,8 +103,15 @@ local function create_card(index)
     return card
 end
 
+local function present()
+    local visible = view.offered and not view.covered
+    combat:reserve_score_space(visible and not view.minimized)
+    combat:sidebar(view.root, visible and not view.minimized)
+    view.pending:show(visible and view.minimized)
+end
+
 local function create_view(callbacks)
-    view = {callbacks = callbacks or {}, cards = {}}
+    view = {callbacks = callbacks or {}, cards = {}, offered = false, minimized = false}
     local root = UIBackdrop(key("root"), UIGame)
         :adaptive(true):texture("panel"):size(0.294, 0.325):relation(UI_ALIGN_RIGHT_TOP, UIGame, UI_ALIGN_RIGHT_TOP, -0.009, -0.061)
     view.root = root
@@ -117,12 +124,12 @@ local function create_view(callbacks)
     backdrop("timer:background", root, 0.066, 0.023, 0.103, 0.141, "timer")
     view.timerText = text("timer:text", root, 0.057, 0.018, 0.103, 0.141):fontSize(11)
     view.minimize = button("minimize", root, 0.054, 0.021, 0.103, 0.117, function()
-        combat:sidebar(root, false)
-        view.pending:show(true)
+        view.minimized = true
+        present()
     end):texture("UI\\JiuDou\\chip.blp"):fontSize(10):text("收起")
     view.pending = button("pending", UIGame, 0.145, 0.034, 0.30, 0.218, function()
-        view.pending:show(false)
-        combat:sidebar(root, true)
+        view.minimized = false
+        present()
     end):texture("button-refresh"):fontSize(10):show(false)
     for index = 1, CARD_COUNT do view.cards[index] = create_card(index) end
     local function create_action(name, x, callback)
@@ -133,6 +140,10 @@ local function create_view(callbacks)
     end
     create_action("refresh", -0.070, "onRefresh")
     create_action("confirm", 0.070, "onConfirm")
+    combat:on_meta_cover(VIEW_KIT, function(on)
+        view.covered = on
+        present()
+    end)
     return view
 end
 
@@ -169,8 +180,8 @@ function ui:show(options)
         combat:sidebar(view.root, false)
     end
     clear_dynamic()
-    view.pending:show(false)
-    combat:sidebar(view.root, true)
+    view.offered, view.minimized = true, false
+    present()
     return true
 end
 
@@ -182,8 +193,8 @@ end
 
 function ui:hide()
     if view ~= nil and view.root ~= nil then
-        view.pending:show(false)
-        combat:sidebar(view.root, false)
+        view.offered = false
+        present()
     end
 end
 

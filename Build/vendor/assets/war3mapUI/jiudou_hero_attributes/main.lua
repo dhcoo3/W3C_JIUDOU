@@ -42,7 +42,7 @@ local function ensure_view(callbacks)
         callbacks = callbacks or {},
     }
     view.root = UIBackdrop("jiudou_hero_attributes:root", UIGame)
-        :adaptive(true):size(0.399, 0.374)
+        :adaptive(true):size(0.399, 0.390)
         :relation(UI_ALIGN_CENTER, UIGame, UI_ALIGN_CENTER, 0.0, 0.040)
         :texture("panel")
     view.title = UIText("jiudou_hero_attributes:title", view.root)
@@ -51,7 +51,7 @@ local function ensure_view(callbacks)
         :fontSize(14)
     view.groups = {
         section(1, 0.092, 0.123, 0.051),
-        section(2, -0.092, 0.123, 0.246),
+        section(2, -0.092, 0.123, 0.289),
         section(3, 0.092, 0.040, 0.038),
         section(4, 0.092, -0.030, 0.111),
     }
@@ -72,7 +72,7 @@ function ui:show(options)
     options = type(options) == "table" and options or nil
     ensure_view(options)
     UIKit("jiudou_combat"):open_drawer(view, function() ui:hide() end)
-    view.button:texture("UI\\JiuDou\\active.blp")
+    view.button:paint_entry(true)
     view.root:show(true)
     return true
 end
@@ -80,7 +80,7 @@ end
 function ui:hide()
     if view ~= nil then
         UIKit("jiudou_combat"):release_drawer(view)
-        view.button:texture("UI\\JiuDou\\chip.blp")
+        view.button:paint_entry(false)
         view.root:show(false)
     end
 end
@@ -129,7 +129,7 @@ function ui:set_content(value)
 end
 
 function ui:set_button_text(value)
-    ensure_view().button:text("|cffF6D48B" .. tostring(value or "") .. "|r")
+    ensure_view().button:paint_entry(self:is_visible(),value)
 end
 
 function ui:get_last_error()

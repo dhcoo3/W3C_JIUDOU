@@ -15,22 +15,36 @@ local runtime_scope = nil
 local started = false
 local heroes = {}
 local combat_states = {}
-local monkey_owners = {}
+local w_leaps = {}
+local monkeys = {}
 local assisting = {}
 local spell_trigger = nil
 local death_trigger = nil
 local stack_timer = nil
+local now = 0
 local session_seed = 1
 local attack_sequence = 0
 local kill_sequence = 0
 
 local Q_RAWCODE = "A0W1"
+local Q_SWEEP_MODEL = "war3mapModel\\jd_wukong_sweep.mdx"
+local Q_SWEEP_MODEL_RADIUS = 325
 local W_RAWCODE = "A0W2"
+local W_IMPACT_MODEL = "war3mapModel\\jd_wukong_dash_impact.mdx"
+local W_IMPACT_DURATION = 2.2
+-- Spell Throw Alternate 的砸地音效在动作开始后 750 ms。
+local W_LEAP_INTERVAL = 0.03
+local W_LEAP_STEPS = 25
 local E_RAWCODE = "A0W3"
 local R_RAWCODE = "A0W4"
 local STACK_DISPLAY_RAWCODE = "R0W3"
-local TIMED_LIFE_BUFF = "BTLF"
+local TIMED_LIFE_BUFF = "B0W2"
+local MONKEY_ACQUIRE_RANGE = 900
 local MODULUS = 2147483647
+-- jd_hero_wukong.mdx 的动作索引，起始值为 0。
+local ATTACK_2_ANIMATION = 1
+local SPELL_THROW_ALTERNATE_ANIMATION = 2
+local SPELL_CHANNEL_ALTERNATE_ANIMATION = 3
 
 local function rawcode_to_integer(rawcode)
     if type(rawcode) ~= "string" or #rawcode ~= 4 then return nil end
@@ -44,6 +58,16 @@ local E_ID = rawcode_to_integer(E_RAWCODE)
 local R_ID = rawcode_to_integer(R_RAWCODE)
 local STACK_DISPLAY_ID = rawcode_to_integer(STACK_DISPLAY_RAWCODE)
 local TIMED_LIFE_ID = rawcode_to_integer(TIMED_LIFE_BUFF)
+local WUKONG_ID = rawcode_to_integer("H0W0")
+local CROW_FORM_ID = rawcode_to_integer("Amrf")
+
+local function play_wukong_animation(hero, sequence)
+    local animate = J.SetUnitAnimationByIndex or jass.SetUnitAnimationByIndex
+    if type(animate) == "function" and type(jass.GetUnitTypeId) == "function"
+        and jass.GetUnitTypeId(hero) == WUKONG_ID then
+        animate(hero, sequence)
+    end
+end
 
 local function is_alive(unit_handle)
     if unit_handle == nil or type(jass.GetUnitState) ~= "function" then return false end
@@ -99,10 +123,25 @@ local function sorted_enemies(hero, x, y, radius)
     return result
 end
 
-local function add_effect(path, x, y)
+local function add_effect(path, x, y, scale, duration)
     if type(jass.AddSpecialEffect) ~= "function" then return end
     local effect = jass.AddSpecialEffect(path, x, y)
-    if effect ~= nil and type(jass.DestroyEffect) == "function" then jass.DestroyEffect(effect) end
+    if not effect or effect == 0 then return end
+    if scale and scale ~= 1 then
+        local effect_api = JiuDou.module("platform.effect")
+        if effect_api then effect_api.set_size(effect, scale) end
+    end
+    if type(jass.DestroyEffect) ~= "function" then return end
+    if duration and timer_service then
+        local scope = runtime_scope
+        if scope then resource_api.effect(scope, effect) end
+        timer_service.after(duration, function()
+            if scope then scope:detach(effect) end
+            jass.DestroyEffect(effect)
+        end, scope)
+    else
+        jass.DestroyEffect(effect)
+    end
 end
 
 local function cast_q(hero, level)
@@ -111,7 +150,12 @@ local function cast_q(hero, level)
     local target_count = runtime.targetCount + skill_value(hero, Q_RAWCODE, "target_count_add")
     local multiplier = runtime.damageMultiplierTenth[level] or runtime.damageMultiplierTenth[#runtime.damageMultiplierTenth]
     local amount = final_skill_damage(hero, runtime.damageAttribute, multiplier)
-    local targets = sorted_enemies(hero, jass.GetUnitX(hero), jass.GetUnitY(hero), radius)
+    local x, y = jass.GetUnitX(hero), jass.GetUnitY(hero)
+    timer_service.after(0, function()
+        if is_alive(hero) and not w_leaps[hero] then play_wukong_animation(hero, SPELL_CHANNEL_ALTERNATE_ANIMATION) end
+    end, runtime_scope)
+    if radius > 0 then add_effect(Q_SWEEP_MODEL, x, y, radius / Q_SWEEP_MODEL_RADIUS) end
+    local targets = sorted_enemies(hero, x, y, radius)
     for index = 1, math.min(target_count, #targets) do damage(hero, targets[index], amount, nil, "skill.A0W1") end
 end
 
@@ -140,18 +184,11 @@ end
 
 local mirror_strike
 
-local function cast_w(hero, level)
+local function land_w(hero, level, start_x, start_y)
     local runtime = config.get_skill_runtime("H0W0", W_RAWCODE)
-    local start_x, start_y = jass.GetUnitX(hero), jass.GetUnitY(hero)
-    local target_x = type(jass.GetSpellTargetX) == "function" and jass.GetSpellTargetX() or start_x
-    local target_y = type(jass.GetSpellTargetY) == "function" and jass.GetSpellTargetY() or start_y
-    local maximum_range = runtime.range + skill_value(hero, W_RAWCODE, "range_add") + skill_value(hero, W_RAWCODE, "slam_range")
-    target_x, target_y = walkable_position(start_x, start_y, target_x, target_y, maximum_range)
-    add_effect("Abilities\\Spells\\NightElf\\Blink\\BlinkCaster.mdl", start_x, start_y)
-    jass.SetUnitPosition(hero, target_x, target_y)
-    target_x, target_y = jass.GetUnitX(hero), jass.GetUnitY(hero)
-    add_effect("Abilities\\Spells\\NightElf\\Blink\\BlinkTarget.mdl", target_x, target_y)
-    local branch = evolution.branch(hero)
+    local target_x, target_y = jass.GetUnitX(hero), jass.GetUnitY(hero)
+    add_effect(W_IMPACT_MODEL, target_x, target_y, nil, W_IMPACT_DURATION)
+    local branch = evolution.branch(hero, "H0W0")
     local radius = runtime.area + skill_value(hero, W_RAWCODE, "area_add") + evolution.area_bonus(hero, W_RAWCODE)
     if branch == 1 then
         add_effect("Abilities\\Spells\\Orc\\WarStomp\\WarStompCaster.mdl", target_x, target_y)
@@ -172,9 +209,67 @@ local function cast_w(hero, level)
         local hit = dx * dx + dy * dy <= 180 * 180 and math.floor(amount * (100 + center) / 100) or amount
         damage(hero, target, hit, nil, "skill.A0W2")
     end
-    if is_alive(hero) and (branch == 2 or evolution.awakened(hero)) then
+    if is_alive(hero) and (branch == 2 or evolution.awakened(hero, "H0W0")) then
         mirror_strike(hero, target_x, target_y, targets, branch)
     end
+end
+
+local function restore_leap_height(hero, leap)
+    if leap.ground_height ~= nil then jass.SetUnitFlyHeight(hero, leap.ground_height, 0) end
+end
+
+local function stop_w_leap(hero)
+    local leap = w_leaps[hero]
+    if not leap then return end
+    w_leaps[hero] = nil
+    if runtime_scope then runtime_scope:detach(leap) end
+    timer_service.cancel(leap.timer, runtime_scope)
+    restore_leap_height(hero, leap)
+end
+
+local function cast_w(hero, level, target_x, target_y)
+    stop_w_leap(hero)
+    local runtime = config.get_skill_runtime("H0W0", W_RAWCODE)
+    local start_x, start_y = jass.GetUnitX(hero), jass.GetUnitY(hero)
+    local maximum_range = runtime.range + skill_value(hero, W_RAWCODE, "range_add") + skill_value(hero, W_RAWCODE, "slam_range")
+    target_x, target_y = walkable_position(start_x, start_y, target_x, target_y, maximum_range)
+    local dx, dy = target_x - start_x, target_y - start_y
+    local height = math.min(116, 48 + math.sqrt(dx * dx + dy * dy) * 0.10)
+    local leap = {x = start_x, y = start_y, step = 0}
+    if type(jass.GetUnitFlyHeight) == "function" and type(jass.SetUnitFlyHeight) == "function" then
+        leap.ground_height = jass.GetUnitFlyHeight(hero)
+        -- 为地面单位开启飞行高度控制，移除临时能力后仍可逐帧设置高度。
+        if ability_level(hero, CROW_FORM_ID) == 0 and jass.UnitAddAbility(hero, CROW_FORM_ID) then
+            jass.UnitRemoveAbility(hero, CROW_FORM_ID)
+        end
+    end
+    w_leaps[hero] = leap
+    if runtime_scope then
+        runtime_scope:add(leap, function() restore_leap_height(hero, leap) end)
+    end
+    play_wukong_animation(hero, SPELL_THROW_ALTERNATE_ANIMATION)
+    leap.timer = timer_service.every(W_LEAP_INTERVAL, function()
+        local moved_x, moved_y = jass.GetUnitX(hero) - leap.x, jass.GetUnitY(hero) - leap.y
+        if not is_alive(hero) or ability_level(hero, W_ID) <= 0
+            or (jass.IsUnitPaused and jass.IsUnitPaused(hero)) or moved_x * moved_x + moved_y * moved_y > 72 * 72 then
+            stop_w_leap(hero)
+            return
+        end
+        leap.step = leap.step + 1
+        local progress = leap.step / W_LEAP_STEPS
+        local distance = progress * progress * (3 - 2 * progress)
+        leap.x, leap.y = start_x + dx * distance, start_y + dy * distance
+        jass.SetUnitX(hero, leap.x)
+        jass.SetUnitY(hero, leap.y)
+        if leap.step < W_LEAP_STEPS then
+            if leap.ground_height ~= nil then
+                jass.SetUnitFlyHeight(hero, leap.ground_height + 4 * height * progress * (1 - progress), 0)
+            end
+        else
+            stop_w_leap(hero)
+            land_w(hero, level, start_x, start_y)
+        end
+    end, runtime_scope)
 end
 
 local function deterministic_percent(sequence, hero, salt)
@@ -201,9 +296,18 @@ local function update_stack_display(hero, stacks)
     end
 end
 
-local function on_attack(hero, target)
+local function war_spirit_crit_chance(hero, runtime, level, stacks)
+    local base = runtime.critChance[level] or runtime.critChance[#runtime.critChance]
+    local per_stack = (runtime.critPerStack[level] or runtime.critPerStack[#runtime.critPerStack])
+        + skill_value(hero, E_RAWCODE, "crit_per_stack_add")
+    return math.min(100, base + stacks * per_stack)
+end
+
+local function on_attack(hero, target, is_critical)
+    if is_critical then play_wukong_animation(hero, ATTACK_2_ANIMATION) end
     local level = ability_level(hero, E_ID)
-    if level <= 0 or not is_alive(target) then return end
+    if level <= 0 or not is_alive(hero) or not is_alive(target)
+        or not jass.IsUnitEnemy(target, jass.GetOwningPlayer(hero)) then return end
     local runtime = config.get_skill_runtime("H0W0", E_RAWCODE)
     local state = combat_state(hero)
     state.stacks = math.min(runtime.maxStacks, state.stacks + 1)
@@ -211,11 +315,9 @@ local function on_attack(hero, target)
     state.remainingTicks = math.max(1, duration * 4)
     update_stack_display(hero, state.stacks)
     attack_sequence = attack_sequence + 1
-    local base_chance = runtime.critChance[level] or runtime.critChance[#runtime.critChance]
-    local per_stack = (runtime.critPerStack[level] or runtime.critPerStack[#runtime.critPerStack])
-        + skill_value(hero, E_RAWCODE, "crit_per_stack_add")
-    local chance = math.min(100, base_chance + state.stacks * per_stack)
+    local chance = war_spirit_crit_chance(hero, runtime, level, state.stacks)
     if deterministic_percent(attack_sequence, hero, 31) <= chance then
+        if not is_critical then play_wukong_animation(hero, ATTACK_2_ANIMATION) end
         local multiplier = runtime.procDamageMultiplierTenth[level]
             or runtime.procDamageMultiplierTenth[#runtime.procDamageMultiplierTenth]
         local bonus = final_skill_damage(hero, runtime.procDamageAttribute, multiplier)
@@ -224,7 +326,42 @@ local function on_attack(hero, target)
     end
 end
 
-local function summon_monkeys(hero, x, y, count, duration, summon_rawcode)
+local function reset_stacks(hero, state)
+    state.stacks, state.remainingTicks = 0, 0
+    update_stack_display(hero, 0)
+end
+
+local function distance_squared(unit, x, y)
+    local dx, dy = jass.GetUnitX(unit) - x, jass.GetUnitY(unit) - y
+    return dx * dx + dy * dy
+end
+
+local function order_monkey(monkey, state)
+    if type(jass.IssueTargetOrder) ~= "function" then return end
+    local hero, target = state.owner, state.target
+    local x, y = jass.GetUnitX(monkey), jass.GetUnitY(monkey)
+    local radius_squared = MONKEY_ACQUIRE_RANGE * MONKEY_ACQUIRE_RANGE
+    if target ~= hero and is_alive(target) and jass.IsUnitEnemy(target, jass.GetOwningPlayer(hero))
+        and distance_squared(target, x, y) <= radius_squared
+        and (type(jass.GetUnitCurrentOrder) ~= "function" or jass.GetUnitCurrentOrder(monkey) ~= 0) then
+        return
+    end
+
+    local nearest, nearest_distance
+    for _, enemy in ipairs(sorted_enemies(hero, x, y, MONKEY_ACQUIRE_RANGE)) do
+        local distance = distance_squared(enemy, x, y)
+        if nearest_distance == nil or distance < nearest_distance then
+            nearest, nearest_distance = enemy, distance
+        end
+    end
+    if nearest then
+        state.target = jass.IssueTargetOrder(monkey, "attack", nearest) and nearest or nil
+    elseif target ~= hero and is_alive(hero) then
+        state.target = jass.IssueTargetOrder(monkey, "smart", hero) and hero or nil
+    end
+end
+
+local function summon_monkeys(hero, x, y, count, duration, summon_rawcode, source)
     local unit_id = rawcode_to_integer(summon_rawcode)
     if unit_id == nil then return end
     for index = 1, count do
@@ -233,51 +370,64 @@ local function summon_monkeys(hero, x, y, count, duration, summon_rawcode)
         local spawn_y = y + math.sin(angle) * 96
         local summon = jass.CreateUnit(jass.GetOwningPlayer(hero), unit_id, spawn_x, spawn_y, angle * 57.29577951308232)
         if summon ~= nil then
-            monkey_owners[summon] = hero
+            local state = {
+                owner = hero, source = source, rawcode = summon_rawcode,
+                duration = duration, expiresAt = now + duration,
+            }
+            monkeys[summon] = state
             damage_service.register_attack_source(summon, hero)
             if type(jass.SetUnitScale) == "function" then jass.SetUnitScale(summon, 0.75, 0.75, 0.75) end
             if type(jass.UnitApplyTimedLife) == "function" then jass.UnitApplyTimedLife(summon, TIMED_LIFE_ID, duration) end
-            if type(jass.IssuePointOrder) == "function" then jass.IssuePointOrder(summon, "attack", x, y) end
+            order_monkey(summon, state)
         end
     end
 end
 
-local function owned_monkeys(hero)
+local function ordered_monkeys(hero)
     local result = {}
-    for summon, owner in pairs(monkey_owners) do
-        if (not hero or owner == hero) and is_alive(summon) then
-            table.insert(result, summon)
+    for monkey, state in pairs(monkeys) do
+        if not hero or (state.owner == hero and not state.dead and is_alive(monkey)) then
+            result[#result + 1] = monkey
         end
     end
     table.sort(result, function(a, b) return jass.GetHandleId(a) < jass.GetHandleId(b) end)
     return result
 end
 
+local function remove_monkey(monkey)
+    if not monkeys[monkey].dead then damage_service.unregister_attack_source(monkey) end
+    monkeys[monkey] = nil
+    jass.RemoveUnit(monkey)
+end
+
 mirror_strike = function(hero, x, y, targets, branch)
     local runtime = config.get_skill_runtime("H0W0", R_RAWCODE)
     if branch == 2 then
         summon_monkeys(hero, x, y, evolution.CLONE_COUNT + skill_value(hero, W_RAWCODE, "clone_count"),
-            evolution.CLONE_SECONDS + skill_value(hero, W_RAWCODE, "clone_time"), runtime.summonRawcode)
+            evolution.CLONE_SECONDS + skill_value(hero, W_RAWCODE, "clone_time"), runtime.summonRawcode, W_RAWCODE)
     end
     local assist = skill_value(hero, W_RAWCODE, "clone_assist") > 0
-    if not evolution.awakened(hero) and not assist then return end
-    local monkeys = owned_monkeys(hero)
-    if #monkeys == 0 then
-        summon_monkeys(hero, x, y, 1, evolution.CLONE_SECONDS, runtime.summonRawcode)
-        monkeys = owned_monkeys(hero)
+    local awakened = evolution.awakened(hero, "H0W0")
+    if not awakened and not assist then return end
+    local clones = ordered_monkeys(hero)
+    if #clones == 0 then
+        summon_monkeys(hero, x, y, 1, evolution.CLONE_SECONDS, runtime.summonRawcode, W_RAWCODE)
+        clones = ordered_monkeys(hero)
     end
     local amount = final_skill_damage(hero, runtime.summonDamageAttribute, runtime.summonDamageMultiplierTenth)
-    local count = math.min(assist and (evolution.awakened(hero) and 5 or 2) or evolution.STRIKE_LIMIT, #monkeys)
+    local count = math.min(assist and (awakened and 5 or 2) or evolution.STRIKE_LIMIT, #clones)
     assisting[hero] = true
     for i = 1, count do
         local angle = 2 * math.pi * (i - 1) / count
         local sx, sy = x + math.cos(angle) * 96, y + math.sin(angle) * 96
-        jass.SetUnitPosition(monkeys[i], sx, sy)
+        local monkey = clones[i]
+        jass.SetUnitPosition(monkey, sx, sy)
         add_effect("Abilities\\Spells\\Orc\\MirrorImage\\MirrorImageCaster.mdl", sx, sy)
-        jass.IssuePointOrder(monkeys[i], "attack", x, y)
         for _, target in ipairs(targets) do
             if is_alive(target) then damage(hero, target, amount, jass.DAMAGE_TYPE_NORMAL, "skill.A0W2.clone") end
         end
+        monkeys[monkey].target = nil
+        order_monkey(monkey, monkeys[monkey])
     end
     assisting[hero] = nil
 end
@@ -295,16 +445,30 @@ local function on_kill(hero, dying)
     local duration = runtime.summonDuration + skill_value(hero, R_RAWCODE, "summon_duration_add")
     local x, y = jass.GetUnitX(dying), jass.GetUnitY(dying)
     add_effect("Abilities\\Spells\\Orc\\MirrorImage\\MirrorImageCaster.mdl", x, y)
-    summon_monkeys(hero, x, y, count, duration, runtime.summonRawcode)
+    summon_monkeys(hero, x, y, count, duration, runtime.summonRawcode, R_RAWCODE)
 end
 
-local function on_monkey_attack(monkey, target)
-    local owner = monkey_owners[monkey]
-    if owner == nil or assisting[owner] or not is_alive(owner) then return end
-    -- 追影和觉醒唤出的短时分身不要求已学会击杀召唤被动。
+-- 追影和觉醒唤出的短时分身不要求已学会击杀召唤被动。
+local function monkey_damage(owner)
     local runtime = config.get_skill_runtime("H0W0", R_RAWCODE)
     local amount = final_skill_damage(owner, runtime.summonDamageAttribute, runtime.summonDamageMultiplierTenth)
-    amount = math.floor(amount * (100 + skill_value(owner, W_RAWCODE, "clone_power")) / 100)
+    return math.floor(amount * (100 + skill_value(owner, W_RAWCODE, "clone_power")) / 100)
+end
+
+function module.summon_view(unit)
+    local state = monkeys[unit]
+    if not state or state.dead or not state.expiresAt or not is_alive(unit) then return end
+    return {
+        rawcode = state.rawcode,
+        damage = is_alive(state.owner) and monkey_damage(state.owner) or 0,
+        duration = state.duration,
+        remaining = math.max(0, state.expiresAt - now),
+    }
+end
+
+local function on_monkey_attack(owner, target)
+    if assisting[owner] or not is_alive(owner) then return end
+    local amount = monkey_damage(owner)
     assisting[owner] = true
     damage(owner, target, amount, jass.DAMAGE_TYPE_NORMAL, "skill.A0W4")
     assisting[owner] = nil
@@ -327,65 +491,104 @@ local function register_events()
         if not heroes[hero] then return end
         local ability_id = jass.GetSpellAbilityId()
         local level = ability_level(hero, ability_id)
-        if ability_id == Q_ID then cast_q(hero, level)
-        elseif ability_id == W_ID then cast_w(hero, level) end
+        if level <= 0 then return end
+        if ability_id == Q_ID then
+            cast_q(hero, level)
+        elseif ability_id == W_ID then
+            local target_x = jass.GetSpellTargetX()
+            local target_y = jass.GetSpellTargetY()
+            -- 位移从施法结算后开始，保留原生耗魔和冷却。
+            timer_service.after(0, function()
+                if is_alive(hero) and ability_level(hero, W_ID) > 0 then cast_w(hero, level, target_x, target_y) end
+            end, runtime_scope)
+        end
     end)
     local bus = JiuDou.core.events
     local hit = bus.on("combat.basic_hit", function(report)
         local hero, target = report.source, report.target
-        if monkey_owners[hero] then on_monkey_attack(hero, target)
-        elseif heroes[hero] then on_attack(hero, target) end
+        local state = monkeys[hero]
+        if state and not state.dead then on_monkey_attack(state.owner, target)
+        elseif heroes[hero] then on_attack(hero, target, report.isCritical) end
     end)
     if runtime_scope then runtime_scope:own(function() bus.off(hit) end) end
+    local switched = bus.on("skill.copy_switched", function(change)
+        local hero, code = change.hero, change.from
+        if code == E_RAWCODE and combat_states[hero] then reset_stacks(hero, combat_states[hero]) end
+        if code == W_RAWCODE then stop_w_leap(hero) end
+        if code == W_RAWCODE or code == R_RAWCODE then
+            for _, monkey in ipairs(ordered_monkeys(hero)) do
+                if monkeys[monkey].source == code then remove_monkey(monkey) end
+            end
+        end
+    end)
+    if runtime_scope then runtime_scope:own(function() bus.off(switched) end) end
     jass.TriggerAddAction(death_trigger, function()
         local dying = type(jass.GetDyingUnit) == "function" and jass.GetDyingUnit() or jass.GetTriggerUnit()
-        if dying and monkey_owners[dying] then
+        if dying == nil then return end
+        stop_w_leap(dying)
+        local monkey = monkeys[dying]
+        if monkey then
+            monkey.dead = true
             damage_service.unregister_attack_source(dying)
-            monkey_owners[dying] = nil
         end
+        if combat_states[dying] then reset_stacks(dying, combat_states[dying]) end
         local hero = type(jass.GetKillingUnit) == "function" and jass.GetKillingUnit() or nil
-        if hero == nil or not heroes[hero] then return end
+        if not heroes[hero] or not is_alive(hero) or not jass.IsUnitEnemy(dying, jass.GetOwningPlayer(hero)) then return end
         on_kill(hero, dying)
     end)
 end
 
-local function start_stack_timer()
+local function start_combat_timer()
     stack_timer = timer_service and timer_service.every(0.25, function()
+        now = now + 0.25
         for hero, state in pairs(combat_states) do
             if state.stacks > 0 then
                 state.remainingTicks = state.remainingTicks - 1
-                if state.remainingTicks <= 0 then
-                    state.stacks = 0
-                    state.remainingTicks = 0
-                    update_stack_display(hero, 0)
-                end
+                if state.remainingTicks <= 0 then reset_stacks(hero, state) end
             end
+        end
+        for _, monkey in ipairs(ordered_monkeys()) do
+            local state = monkeys[monkey]
+            -- 离开原生死亡事件后再移除尸体，保留其他系统的死亡回调。
+            if state.dead or not is_alive(monkey) then remove_monkey(monkey)
+            else order_monkey(monkey, state) end
         end
     end, runtime_scope) or nil
 end
 
-function module.start(hero_results, seed)
+function module.start(hero_results, seed, borrowing)
     if started then return false end
     runtime_scope = lifecycle and lifecycle.acquire("rogue.skills.wukong", function()
-        for _, summon in ipairs(owned_monkeys()) do
-            damage_service.unregister_attack_source(summon)
-            jass.RemoveUnit(summon)
+        for _, monkey in ipairs(ordered_monkeys()) do remove_monkey(monkey) end
+        for hero, state in pairs(combat_states) do
+            if state.stacks > 0 then reset_stacks(hero, state) end
         end
-        heroes, combat_states, monkey_owners, assisting = {}, {}, {}, {}
-        attack_sequence, kill_sequence = 0, 0
+        heroes, combat_states, w_leaps, monkeys, assisting = {}, {}, {}, {}, {}
+        now, attack_sequence, kill_sequence = 0, 0, 0
         started, spell_trigger, death_trigger, stack_timer = false, nil, nil, nil
     end) or nil
     started = true
     session_seed = math.max(1, math.floor(tonumber(seed) or 1))
     for _, result in ipairs(hero_results or {}) do
-        if result.unit ~= nil and result.hero and result.hero.rawcode == "H0W0" then
+        if result.unit ~= nil and result.hero and (borrowing or result.hero.rawcode == "H0W0") then
             heroes[result.unit] = true
-            combat_state(result.unit)
         end
     end
     register_events()
-    start_stack_timer()
+    start_combat_timer()
     return true
+end
+
+function module.stack_view(hero)
+    local state = combat_states[hero]
+    if state and state.stacks > 0 and state.remainingTicks > 0 then
+        local level = ability_level(hero, E_ID)
+        if level <= 0 then return end
+        local runtime = config.get_skill_runtime("H0W0", E_RAWCODE)
+        local next_stacks = math.min(runtime.maxStacks, state.stacks + 1)
+        return state.stacks, runtime.maxStacks, state.remainingTicks / 4,
+            war_spirit_crit_chance(hero, runtime, level, next_stacks)
+    end
 end
 
 function module.stop()

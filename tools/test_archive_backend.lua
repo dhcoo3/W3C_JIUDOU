@@ -15,18 +15,19 @@ local function register(name, mode, index)
     local key = assert(schema.key(name, mode, index))
     assert(#key <= 63 and key:match("^[A-Z0-9]+$") and not keys[key])
     keys[key], total = true, total + 1
-    assert(schema.can_write(key) == (key == "JT1PVE" or key == "JT1REL" or key == "JT1ACC" or key == "JT1ACH" or key == "JT1EVT"
-        or key == "JT1HERO" or key == "JT1HW" or key == "JT1HN" or key == "JT1HB" or key == "JT1HE"
+    assert(schema.can_write(key) == (key == "JT1PVE" or key == "JT1EQP" or key == "JT1RXP" or key == "JT1ACC" or key == "JT1ACH" or key == "JT1EVT"
+        or key == "JT1HERO"
         or mode=="test" and (name=="seal" or name=="bag" and index<=18 or name=="preset" and index<=2)))
     assert(schema.can_read(key) == (schema.can_write(key) or key == "JD1PVE"))
 end
 for _, mode in ipairs({"test", "live"}) do
-    for _, name in ipairs({"progress", "relic", "account", "heroBook", "wukong", "houyi", "bull",
+    for _, name in ipairs({"progress", "equipment", "relic", "account", "heroBook", "wukong", "houyi", "bull",
         "arthas", "achievement", "seal", "event", "meta"}) do register(name, mode) end
     for i = 1, 38 do register("bag", mode, i) end
     for i = 1, 8 do register("preset", mode, i) end
 end
-assert(total == 116 and keys.JD1BAG01 and keys.JT1SET08)
+assert(total == 118 and keys.JD1BAG01 and keys.JT1SET08)
+assert(not schema.can_read("JT1REL") and not schema.can_write("JT1REL"))
 assert(not schema.key("progress", "offline") and not schema.key("bag", "test", 39))
 assert(not schema.key("preset", "test", 0) and not schema.key("bag", "test"))
 
@@ -49,6 +50,37 @@ for _, value in ipairs({1, false, "000", "0", "1abc", achievement:upper(), achie
 end
 local run = codec.run_id(1700000000, 12, "PVE:1")
 local nextRun = codec.run_id(1700000001, 12, "PVE:1")
+local itemRaw={}
+for _,kind in ipairs(schema.itemKeys) do
+    local count=kind=="equipment" and 35 or 36
+    local record=assert(codec.decode_items(kind,""))
+    assert(#record.xp==count and not record.stamp and not codec.decode_items(kind,nil))
+    record.stamp=codec.hero_stamp(run)
+    assert(not codec.encode_items(kind,record))
+    for i=0,100 do
+        for j=1,count do record.xp[j]=(i+j)%101 end
+        local raw=assert(codec.encode_items(kind,record))
+        local copy=assert(codec.decode_items(kind,raw))
+        assert(#raw==63 and copy.stamp==record.stamp and #copy.xp==count)
+        for j=1,count do assert(record.xp[j]==copy.xp[j]) end
+    end
+    for j=1,count do record.xp[j]=100 end
+    local raw=assert(codec.encode_items(kind,record))
+    itemRaw[kind]=raw
+    for i=1,#raw do
+        local other=raw:sub(i,i)=="0" and "1" or "0"
+        assert(not codec.decode_items(kind,raw:sub(1,i-1)..other..raw:sub(i+1)))
+    end
+    assert(not codec.decode_items(kind,raw:sub(2)) and not codec.decode_items(kind,raw.."0"))
+    for _,bad in ipairs({101,-1,1.5,"1",false}) do
+        record.xp[1]=bad
+        assert(not codec.encode_items(kind,record))
+    end
+    record.xp[1]=1
+    record.xp[count+1]=5
+    assert(not codec.encode_items(kind,record))
+end
+assert(not codec.decode_items("equipment",itemRaw.relic) and not codec.decode_items("relic",itemRaw.equipment))
 assert(#run == 26 and run ~= nextRun and run == codec.run_id(1700000000, 12, "PVE:1"))
 assert(run ~= codec.run_id(1700000000, 13, "PVE:1") and run ~= codec.run_id(1700000000, 12, "PVE:2"))
 assert(codec.run_id(nil, 12, 1) == codec.run_id(0, 12, 1))
@@ -206,6 +238,7 @@ assert(not kk.write(1, "JD1EVT", eventValue))
 assert(not kk.write(1, "JT1ACH", "") and not kk.write(1, "JT1ACH", "000"))
 assert(not kk.write(1, "JT1ACH", achievement:sub(2)) and not kk.write(1, "JD1ACH", achievement))
 test = false
+assert(not kk.write(1,"JT1EQP",itemRaw.equipment) and not kk.write(1,"JT1RXP",itemRaw.relic))
 assert(not kk.write(1, "JT1EVT", eventValue))
 assert(not kk.write(1, "JT1ACH", achievement))
 assert(not kk.write(1, "JT1ACC", account))
@@ -218,10 +251,13 @@ code, JDTestLog = 0, true
 assert(not kk.write(1, "JT1PVE", "2"))
 JDTestLog = nil
 assert(writes == 0 and reads == 1)
-assert(kk.write(1, "JT1PVE", "2") and kk.write(1, "JT1REL", string.rep("a", 16)))
+assert(not kk.write(1, "JT1REL", string.rep("a",16)))
+assert(not kk.write(1,"JT1EQP",itemRaw.relic) and not kk.write(1,"JT1RXP",itemRaw.equipment))
+assert(kk.write(1, "JT1PVE", "2") and kk.write(1, "JT1EQP",itemRaw.equipment))
 assert(kk.write(1, "JT1ACC", account) and writes == 3)
 assert(kk.write(1, "JT1ACH", achievement) and writes == 4)
 assert(kk.write(1, "JT1EVT", eventValue) and writes == 5)
+assert(kk.write(1, "JT1RXP", itemRaw.relic) and writes == 6)
 JiuDou.runtime.japi.RequestExtraIntegerData = function() error("api unavailable") end
 assert(kk.request("Integer", 11) == nil and not kk.write(1, "JT1PVE", "2"))
 print("PASS archive backend: key isolation, KK guards, codec, replay, revision and corruption")

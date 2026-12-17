@@ -114,7 +114,6 @@ function M.begin(data)
             local denied=receipt and not receipt.eligible and receipt.reason or "未取得挑战资格"
             p.reason=not qualified and denied or not p.s and "战印档不可用"
                 or p.s.stamp==stamp and "本场已领取" or "可参加战印挑战"
-            if receipt and receipt.heroBookSubmitted then p.event.points=receipt.heroPoints or p.event.points end
             if not qualified then p.event.reason=denied
             elseif p.eventEligible then p.event.reason="可参加巡界挑战"
             elseif p.periodState and p.periodState.stamp==stamp then p.event.reason="本场已领取" end
@@ -196,9 +195,8 @@ local function finish_event(p,won,reason)
     if won and game.phase=="fight" and game.active=="event" and p.entered and not p.skipEvent then
         local result,why=JiuDou.platform.settlement.commit_event(game.run,p.id)
         if result then
-            v.awarded,v.count,v.points,v.pointGain=true,result.count,result.points,result.gain
+            v.awarded,v.count=true,result.count
             v.reason,v.status="已击败巡界星君",result.status
-            v.bookPending=p.row.receipt and p.row.receipt.eventBookSubmitted==false or false
             if result.tier then v.unlock=({v.title,v.badge,v.aura})[result.tier] end
         else
             v.status,v.reason="未确认",why or "活动存档待核实"
@@ -206,7 +204,7 @@ local function finish_event(p,won,reason)
     end
     local row=p.row
     row.eventReason,row.eventStatus,row.eventUnlock=v.reason,v.status,v.unlock
-    row.eventCount,row.eventGain,row.eventAwarded=v.count,v.pointGain,v.awarded
+    row.eventCount,row.eventAwarded=v.count,v.awarded
     print("JD_EVENT player="..p.id.." period="..v.period.." reason="..v.reason.." status="..v.status)
 end
 
@@ -327,20 +325,18 @@ local function init_event(p,scope)
     local current=profile and eventRules.current(profile.startTime) or nil
     if current then game.current=current end
     local state=current and eventRules.state(profile.event,current) or nil
-    local points=profile and profile.heroes and profile.heroes.points
     local name=current and current.name or "巡界"
     local count=state and state.count
     local active=current and current.enabled and count or 0
-    local index=math.ceil(p.preset/2)
     local v={name=name,theme=current and current.theme or 1,period=current and current.period or 0,
         starts=current and current.starts,ends=current and current.ends,enabled=current and current.enabled or false,
-        count=count,activeCount=active,points=points and points[index],pointGain=0,awarded=false,
+        count=count,activeCount=active,awarded=false,
         title=name.."巡使",badge=name.."星徽",aura=name.."星环",
         status=state and "已读回" or "未读回",reason="主线合格通关后可挑战"}
     if not current or not current.enabled then v.reason="本局活动未开启"
     elseif not state then v.reason="活动档保护"
-    elseif not points then v.reason="英雄图鉴未读取" end
-    p.event,p.periodState=v,points and state or nil
+    end
+    p.event,p.periodState=v,state
     p.skipEvent,p.eventEligible,p.sealEligible=false,false,false
     if api and api.appearance then api.appearance.attach(scope,p.unit,v) end
 end

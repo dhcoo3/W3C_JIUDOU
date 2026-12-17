@@ -67,6 +67,7 @@ function module.get_event_effects(equipments, event_type, event_id)
                 local roll_key = event_id * 100000 + equipment.uid * 10 + passive_index
                 if generator.roll_percent(roll_key, passive.chance) then
                     table.insert(effects, {
+                        equipment = equipment,
                         uid = equipment.uid,
                         level = equipment.level,
                         sourceId = passive_id,

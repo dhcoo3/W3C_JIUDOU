@@ -228,15 +228,22 @@ assert(not frames.thunder.visible and not frames.ice.visible and frames.objectiv
 assert(ids.shadow == 6 and ids.ice == 3 and ids.thunder == 1)
 assert(not frames.drawer.visible)
 for key, frame in pairs(frames) do
-    if key == "boss" or key == "bossBar" then
+    if key=="toggle" or key=="glow" or key=="icon" or key=="shade" or key=="label" then
+        assert(frame.left>0.64 and frame.left+frame.width<0.72 and frame.top>=0.38 and frame.top+frame.height<0.45,key)
+    elseif key == "boss" or key == "bossBar" then
         assert(math.abs(frame.left + frame.width/2 - 0.4) < 1e-6 and frame.top >= 0.049 and frame.top < 0.06, key)
     else
         assert(frame.left >= 0 and frame.left + frame.width <= 0.28, key)
         assert(frame.top >= 0.079 and frame.top + frame.height <= 0.410, key)
     end
 end
-assert(frames.root.height < 0.055 and frames.drawer.left > frames.toggle.left + frames.toggle.width)
+assert(frames.root.height < 0.055 and frames.drawer.left + frames.drawer.width < frames.toggle.left)
 assert(frames.tracker.top + frames.tracker.height < frames.objective.top)
+local hud = UIKit("jiudou_combat")
+hud:open_drawer(hud, function() hud:release_drawer(hud) end, true)
+assert(not frames.tracker:isShow() and frames.toggle:isShow() and frames.boss:isShow())
+hud:close_meta()
+assert(frames.tracker:isShow())
 local banner = UIKit("jiudou_cataclysm")
 banner:show()
 assert(not frames.boss:isShow())
